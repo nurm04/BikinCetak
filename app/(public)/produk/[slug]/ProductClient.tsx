@@ -562,6 +562,21 @@ export default function ProductClientLayout({ itemDetail, initialSku, recommenda
     setSelectedOptions((prev) => ({ ...prev, [name]: value }));
   };
 
+  const currentQtyText = selectedOptions['qty'] ?? String(minimumQty);
+  const qtyInputWidthCh = Math.max(2, String(currentQtyText).length);
+
+  const handleQtyBlur = (rawValue: string) => {
+    const cleaned = rawValue.replace(/\D/g, "").replace(/^0+/, "");
+    const parsed = parseInt(cleaned, 10);
+
+    if (isNaN(parsed) || parsed < minimumQty) {
+      handleAttributeChange('qty', String(minimumQty));
+      return;
+    }
+
+    handleAttributeChange('qty', String(parsed));
+  };
+
   const handleBlurValidation = (e: React.FocusEvent<HTMLDivElement>) => {
     setSelectedOptions((prev) => {
       const currentVal = prev.qty;
@@ -1040,11 +1055,11 @@ export default function ProductClientLayout({ itemDetail, initialSku, recommenda
       </div>
 
       {/* MOBILE BOTTOM NAVIGATION BAR (FIXED) */}
-      <div className="fixed bottom-16 left-0 right-0 z-40 block bg-base-100 border-t border-base-content/10 p-3 shadow-lg lg:hidden">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
-          
-          <div className="flex items-center gap-2">
-            <div className="flex items-center border border-base-content/20 rounded-xl overflow-hidden bg-base-200/50">
+      <div className="fixed bottom-0 left-0 right-0 z-40 block bg-base-100 border-t border-base-content/10 p-3 shadow-lg lg:hidden">
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-2.5">
+
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center border border-base-content/20 rounded-xl overflow-hidden bg-base-200/50 shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -1057,9 +1072,22 @@ export default function ProductClientLayout({ itemDetail, initialSku, recommenda
               >
                 -
               </button>
-              <span className="px-2 text-xs font-black min-w-7 text-center">
-                {selectedOptions['qty'] || minimumQty}
-              </span>
+
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                aria-label="Jumlah Pesan"
+                value={currentQtyText}
+                onChange={(e) => {
+                  const cleanValue = e.target.value.replace(/\D/g, "");
+                  setSelectedOptions((prev) => ({ ...prev, qty: cleanValue }));
+                }}
+                onBlur={(e) => handleQtyBlur(e.target.value)}
+                style={{ width: `${qtyInputWidthCh + 1.2}ch` }}
+                className="min-w-8 max-w-28 px-1.5 py-2 text-xs font-black text-center bg-transparent focus:outline-none focus:bg-base-100 transition-all"
+              />
+
               <button
                 type="button"
                 onClick={() => {
@@ -1074,15 +1102,17 @@ export default function ProductClientLayout({ itemDetail, initialSku, recommenda
               </button>
             </div>
 
-            <div className="flex flex-col">
-              <span className="text-[9px] font-black uppercase opacity-50">Total Estimasi</span>
-              <span className="text-sm font-black tracking-tight text-primary">Rp {totalPrice.toLocaleString("id-ID")}</span>
+            <div className="flex flex-col min-w-0">
+              <span className="text-[9px] font-black uppercase opacity-50 truncate">Total Estimasi</span>
+              <span className="text-sm font-black tracking-tight text-primary truncate">
+                Rp {totalPrice.toLocaleString("id-ID")}
+              </span>
             </div>
           </div>
 
-          <button 
-            onClick={handleAddToCart} 
-            disabled={cartLoading || !sku} 
+          <button
+            onClick={handleAddToCart}
+            disabled={cartLoading || !sku}
             className="btn btn-primary btn-square btn-md rounded-xl shrink-0 shadow-md"
             title="Tambah Keranjang"
           >

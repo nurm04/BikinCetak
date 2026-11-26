@@ -23,6 +23,7 @@ interface CategoryGroup {
 export default function ConditionalLayout({ children, items }: ConditionalLayoutProps) {
   const pathname = usePathname();
   const disableLayout = ["/login", "/register"].includes(pathname);
+  const hideMobileBottomNav = pathname.startsWith("/produk");
 
   if (disableLayout) {
     return <>{children}</>;
@@ -65,15 +66,11 @@ export default function ConditionalLayout({ children, items }: ConditionalLayout
         {children}
       </main>
       
-      {/* 
-        DITAMBAHKAN pb-20 md:pb-0 agar di layar mobile (md ke bawah) 
-        footer memiliki ruang kosong bawah sehingga tidak tertutup MobileBottomNav 
-      */}
-      <div className="pb-20 md:pb-0">
+      <div className={hideMobileBottomNav ? "" : "pb-20 md:pb-0"}>
         <Footer items={items} />
       </div>
 
-      <MobileBottomNav categories={dynamicCategories} />
+      {!hideMobileBottomNav && <MobileBottomNav categories={dynamicCategories} />}
     </>
   );
 }
