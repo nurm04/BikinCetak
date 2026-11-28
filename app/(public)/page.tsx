@@ -1,3 +1,4 @@
+import DisplayFloatingButton from "@/components/shared/DisplayFloatingButton";
 import HeroCarousel from "@/components/shared/HeroCarousel";
 import ProductRow from "@/components/shared/ProductRow";
 import { getItems } from "@/services/itemService";
@@ -99,6 +100,8 @@ export default async function Home() {
           </p>
         </div>
       </section>
+
+      <DisplayFloatingButton />
     </main>
   );
 }

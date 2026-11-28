@@ -22,8 +22,10 @@ interface CategoryGroup {
 
 export default function ConditionalLayout({ children, items }: ConditionalLayoutProps) {
   const pathname = usePathname();
-  const disableLayout = ["/login", "/register"].includes(pathname);
-  const hideMobileBottomNav = pathname.startsWith("/produk");
+  const disableLayout =
+    ["/login", "/register"].includes(pathname) || pathname.startsWith("/display");
+  const hideMobileBottomNav =
+    pathname.startsWith("/produk") || pathname.startsWith("/display");
 
   if (disableLayout) {
     return <>{children}</>;
