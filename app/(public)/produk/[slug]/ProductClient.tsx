@@ -948,6 +948,25 @@ export default function ProductClientLayout({ itemDetail, initialSku, recommenda
                   </div>
                 )}
 
+                {/* TOMBOL TAMBAH KERANJANG DESKTOP (FULL WIDTH SEJAJAR FORM) */}
+                <div className="hidden lg:block pt-2">
+                  <button
+                    type="button"
+                    onClick={handleAddToCart}
+                    disabled={cartLoading || !sku}
+                    className="w-full btn btn-primary rounded-xl font-black tracking-wider uppercase shadow-md"
+                  >
+                    {cartLoading ? (
+                      <span className="loading loading-spinner loading-xs"></span>
+                    ) : (
+                      <>
+                        <ShoppingBag size={16} />
+                        <span>Tambah Keranjang</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
                 {/* FILE UPLOAD KHUSUS MOBILE (Hanya muncul di layar kecil / lg:hidden) */}
                 <div className="block lg:hidden space-y-2">
                   <FileUpload variant="minimal" onChange={setFileDesain} />
