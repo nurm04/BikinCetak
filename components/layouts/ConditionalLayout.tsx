@@ -6,6 +6,7 @@ import Footer from "./Footer";
 import MobileBottomNav from "./MobileBottomNav";
 import { ItemData } from "@/services/itemService";
 import { slugify } from "@/lib/utils";
+import ChatFloatingButton from "../shared/ChatFloatingButton";
   
 interface ConditionalLayoutProps {
   children: React.ReactNode;
@@ -71,6 +72,8 @@ export default function ConditionalLayout({ children, items }: ConditionalLayout
       <div className={hideMobileBottomNav ? "" : "pb-20 md:pb-0"}>
         <Footer items={items} />
       </div>
+
+      <ChatFloatingButton />
 
       {!hideMobileBottomNav && <MobileBottomNav categories={dynamicCategories} />}
     </>
