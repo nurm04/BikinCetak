@@ -141,7 +141,7 @@ const Navbar = ({ items = [] }: NavbarProps) => {
                 priority 
               />
             </div>
-            <span className="hidden text-xl font-black tracking-tighter text-primary md:block">
+            <span className="text-xl font-black tracking-tighter text-primary block">
               <span className="text-base-content">{namaWebsite}</span>
             </span>
           </Link>
