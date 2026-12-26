@@ -1,12 +1,22 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
-import Link from 'next/link';
-import Image from 'next/image';
-import { Mail, Phone, Search, MapPin, Globe, Truck } from 'lucide-react';
+import { useState, useEffect, useMemo } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import Link from "next/link";
+import Image from "next/image";
+import { Mail, Phone, Search, MapPin, Globe, Truck } from "lucide-react";
 import { ItemData } from "@/services/itemService";
-import { getPengaturan, PengaturanData, getHalamanStatisList, HalamanStatisListData, KurirItem } from "@/services/pengaturanWebService";
+import {
+  getPengaturan,
+  PengaturanData,
+  getHalamanStatisList,
+  HalamanStatisListData,
+  KurirItem,
+} from "@/services/pengaturanWebService";
+import {
+  getAllShippingCitiesCached,
+  ShippingCityItem,
+} from "@/app/actions/shippingCitiesActions";
 import { slugify } from "@/lib/utils";
 
 // Custom Icon Sosmed
@@ -60,34 +70,55 @@ interface FooterCourierDisplay {
   logo_url: string;
 }
 
+function toTitleCase(str: string): string {
+  if (!str) return "";
+  return str
+    .toLowerCase()
+    .split(" ")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+function extractCityFromPercetakanPath(pathname: string | null): string | null {
+  if (!pathname) return null;
+  const match = pathname.match(/(?:digital-printing|printing)\/percetakan-([^/?#]+)/i);
+  if (!match?.[1]) return null;
+  return slugify(decodeURIComponent(match[1]));
+}
+
 export default function Footer({ items = [] }: FooterProps) {
   const router = useRouter();
+  const pathname = usePathname();
+  const citySlug = extractCityFromPercetakanPath(pathname);
+
   const [pengaturan, setPengaturan] = useState<PengaturanData | null>(null);
   const [halamanStatis, setHalamanStatis] = useState<HalamanStatisListData[]>([]);
+  const [cities, setCities] = useState<ShippingCityItem[]>([]);
   const [kodeTransaksi, setKodeTransaksi] = useState("");
 
   useEffect(() => {
-    Promise.all([getPengaturan(), getHalamanStatisList()]).then(([resPengaturan, resHalaman]) => {
+    Promise.all([
+      getPengaturan(),
+      getHalamanStatisList(),
+      getAllShippingCitiesCached(),
+    ]).then(([resPengaturan, resHalaman, resCities]) => {
       if (resPengaturan) setPengaturan(resPengaturan);
       if (resHalaman) {
-        // 👇 Urutkan halaman statis berdasarkan prioritas judul
         const customOrder = ["tentang kami", "cara pemesanan", "karir"];
-        
         const sortedHalaman = [...resHalaman].sort((a, b) => {
           const indexA = customOrder.indexOf(a.judul.toLowerCase());
           const indexB = customOrder.indexOf(b.judul.toLowerCase());
 
-          // Jika keduanya ada di daftar kustom, urutkan sesuai posisi di array customOrder
           if (indexA !== -1 && indexB !== -1) return indexA - indexB;
-          // Jika hanya A yang ada, posisikan A di depan
           if (indexA !== -1) return -1;
-          // Jika hanya B yang ada, posisikan B di depan
           if (indexB !== -1) return 1;
-          // Jika tidak ada di daftar kustom, biarkan sesuai urutan asli
           return 0;
         });
 
         setHalamanStatis(sortedHalaman);
+      }
+      if (Array.isArray(resCities)) {
+        setCities(resCities);
       }
     });
   }, []);
@@ -108,51 +139,73 @@ export default function Footer({ items = [] }: FooterProps) {
     return `https://admin.bikincetak.co.id/storage/${cleanPath}`;
   };
 
-  // Grouping Kategori
-  const groupedCategories: Record<string, CategoryGroup> = {};
-  items.forEach((item) => {
-    if (item.is_active === 0) return;
-    const catId = item.kategori?.id_kategori || "lainnya";
-    const catName = item.kategori?.nama_kategori || "Lainnya";
-    const catUrutan = item.kategori?.urutan ?? 999;
-    const lowerCat = catName.toLowerCase();
-
-    if (lowerCat === "services" || lowerCat === "jasa") return;
-
-    if (!groupedCategories[catId]) {
-      groupedCategories[catId] = {
-        id: catId,
-        label: catName,
-        urutan: catUrutan,
-        submenu: []
-      };
+  const buildProductHref = (productName: string): string => {
+    const productSlug = slugify(productName);
+    if (citySlug) {
+      return `/print/cetak-${productSlug}-di-${citySlug}`;
     }
-    groupedCategories[catId].submenu.push({ name: item.nama_produk });
-  });
+    return `/produk/${productSlug}`;
+  };
 
-  const dynamicCategories = Object.values(groupedCategories)
-    .sort((a, b) => a.urutan - b.urutan)
-    .map((category) => ({
-      key: slugify(category.label),
-      label: category.label,
-      submenu: category.submenu,
-    }));
+  const dynamicCategories = useMemo(() => {
+    const groupedCategories: Record<string, CategoryGroup> = {};
+    items.forEach((item) => {
+      if (item.is_active === 0) return;
+      const catId = item.kategori?.id_kategori || "lainnya";
+      const catName = item.kategori?.nama_kategori || "Lainnya";
+      const catUrutan = item.kategori?.urutan ?? 999;
+      const lowerCat = catName.toLowerCase();
+
+      if (lowerCat === "services" || lowerCat === "jasa") return;
+
+      if (!groupedCategories[catId]) {
+        groupedCategories[catId] = {
+          id: catId,
+          label: catName,
+          urutan: catUrutan,
+          submenu: [],
+        };
+      }
+      groupedCategories[catId].submenu.push({ name: item.nama_produk });
+    });
+
+    return Object.values(groupedCategories)
+      .sort((a, b) => a.urutan - b.urutan)
+      .map((category) => ({
+        key: slugify(category.label),
+        label: category.label,
+        submenu: category.submenu,
+      }));
+  }, [items]);
 
   const logoUtama = resolveStorageUrl(pengaturan?.logo_utama || "img_web/logobikincetak.png");
-  const namaWebsite = pengaturan?.nama_website ? pengaturan.nama_website.split('-')[0].trim().toUpperCase() : "BIKIN CETAK";
+  const namaWebsite = pengaturan?.nama_website
+    ? pengaturan.nama_website.split("-")[0].trim().toUpperCase()
+    : "BIKIN CETAK";
   const deskripsi = pengaturan?.deskripsi_singkat || "";
-  const alamatLengkap = pengaturan?.informasi_lokasi?.alamat_lengkap || "Layanan Online - Seluruh Indonesia";
-  const linkGmaps = pengaturan?.informasi_lokasi?.link_gmaps || "https://maps.app.goo.gl/VwC6C6tzCZ8CwPSK8";
+  const alamatLengkap =
+    pengaturan?.informasi_lokasi?.alamat_lengkap || "Layanan Online - Seluruh Indonesia";
+  const linkGmaps =
+    pengaturan?.informasi_lokasi?.link_gmaps || "https://maps.app.goo.gl/VwC6C6tzCZ8CwPSK8";
   const emailPerusahaan = pengaturan?.informasi_lokasi?.email || "info@bikincetak.co.id";
-  
-  const waUtama = pengaturan?.daftar_whatsapp?.find(wa => wa.is_active) || { nomor: "6281213139490", nama: "CS" };
-  const waUtamaLink = `https://wa.me/${waUtama.nomor.replace(/\D/g, '').startsWith('0') ? '62' + waUtama.nomor.replace(/\D/g, '').substring(1) : waUtama.nomor.replace(/\D/g, '')}`;
 
-  const sosmedList = pengaturan?.daftar_sosmed?.filter(s => s.is_active) || [];
-  const metodePembayaran = (pengaturan?.metode_pembayaran?.filter(m => m.is_active) || []).map(m => ({
-    ...m,
-    icon_url: resolveStorageUrl(m.icon_url)
-  }));
+  const waUtama = pengaturan?.daftar_whatsapp?.find((wa) => wa.is_active) || {
+    nomor: "6281213139490",
+    nama: "CS",
+  };
+  const waUtamaLink = `https://wa.me/${
+    waUtama.nomor.replace(/\D/g, "").startsWith("0")
+      ? "62" + waUtama.nomor.replace(/\D/g, "").substring(1)
+      : waUtama.nomor.replace(/\D/g, "")
+  }`;
+
+  const sosmedList = pengaturan?.daftar_sosmed?.filter((s) => s.is_active) || [];
+  const metodePembayaran = (pengaturan?.metode_pembayaran?.filter((m) => m.is_active) || []).map(
+    (m) => ({
+      ...m,
+      icon_url: resolveStorageUrl(m.icon_url),
+    })
+  );
   const teksPembayaran = pengaturan?.teks_info_pembayaran || "";
 
   const kurirEkspedisi: FooterCourierDisplay[] = [];
@@ -163,7 +216,7 @@ export default function Footer({ items = [] }: FooterProps) {
       if (settings && settings.is_active !== false) {
         const rawImg = settings.gambar_url || settings.image || "";
         kurirEkspedisi.push({
-          code: code,
+          code,
           name: settings.nama || code.toUpperCase(),
           logo_url: resolveStorageUrl(rawImg),
         });
@@ -179,7 +232,7 @@ export default function Footer({ items = [] }: FooterProps) {
       if (settings && settings.is_active !== false) {
         const rawImg = settings.gambar_url || settings.image || "";
         kurirEkspedisi.push({
-          code: code,
+          code,
           name: settings.nama || code.toUpperCase(),
           logo_url: resolveStorageUrl(rawImg),
         });
@@ -189,19 +242,18 @@ export default function Footer({ items = [] }: FooterProps) {
 
   const renderSosmedIcon = (iconName: string) => {
     const name = iconName.toLowerCase();
-    if (name.includes('instagram') || name.includes('ig')) return <InstagramIcon size={18} />;
-    if (name.includes('facebook') || name.includes('fb')) return <FacebookIcon size={18} />;  
-    if (name.includes('youtube') || name.includes('yt')) return <YoutubeIcon size={18} />;    
-    if (name.includes('twitter') || name.includes('x')) return <TwitterIcon size={18} />;      
-    if (name.includes('tiktok')) return <TikTokIcon size={18} />;
-    return <Globe size={18} />; 
+    if (name.includes("instagram") || name.includes("ig")) return <InstagramIcon size={18} />;
+    if (name.includes("facebook") || name.includes("fb")) return <FacebookIcon size={18} />;
+    if (name.includes("youtube") || name.includes("yt")) return <YoutubeIcon size={18} />;
+    if (name.includes("twitter") || name.includes("x")) return <TwitterIcon size={18} />;
+    if (name.includes("tiktok")) return <TikTokIcon size={18} />;
+    return <Globe size={18} />;
   };
 
   return (
     <footer className="text-white bg-primary">
       <div className="container px-4 mx-auto py-12 md:px-8">
-        
-        {/* Kategori Menu dengan Format 3 Kolom & Tautan Lebih Besar + Spasi */}
+        {/* Kategori Menu dengan Format 3 Kolom */}
         <div className="hidden pb-12 border-b md:grid grid-cols-1 md:grid-cols-3 gap-8 border-white/20">
           {dynamicCategories.map((menu) => (
             <div key={menu.key} className="flex flex-col gap-2.5">
@@ -211,8 +263,8 @@ export default function Footer({ items = [] }: FooterProps) {
               <p className="text-sm leading-relaxed opacity-90 space-x-1.5">
                 {menu.submenu.map((item, i) => (
                   <span key={i} className="inline-block my-1">
-                    <Link 
-                      href={`/produk/${slugify(item.name)}`}
+                    <Link
+                      href={buildProductHref(item.name)}
                       className="transition-opacity hover:opacity-100 hover:underline font-medium"
                     >
                       {item.name}
@@ -228,7 +280,6 @@ export default function Footer({ items = [] }: FooterProps) {
         {/* Informasi Footer */}
         <div className="grid grid-cols-1 gap-12 py-12 lg:grid-cols-3">
           <div className="lg:col-span-2">
-            
             {/* Logo BikinCetak */}
             <div className="flex items-center gap-1.5 mb-4">
               <div className="relative flex items-center justify-center p-1 overflow-hidden bg-white rounded-full shadow-sm w-7 h-7 md:w-9 md:h-9">
@@ -240,19 +291,17 @@ export default function Footer({ items = [] }: FooterProps) {
             </div>
 
             {/* Deskripsi */}
-            <p className="max-w-2xl text-sm leading-relaxed opacity-90">
-              {deskripsi}
-            </p>
-            
+            <p className="max-w-2xl text-sm leading-relaxed opacity-90">{deskripsi}</p>
+
             {/* Sosmed */}
             {sosmedList.length > 0 && (
               <div className="flex gap-4 mt-6">
                 {sosmedList.map((sosmed, idx) => (
-                  <a 
-                    key={idx} 
-                    href={sosmed.url} 
-                    target="_blank" 
-                    rel="noopener noreferrer" 
+                  <a
+                    key={idx}
+                    href={sosmed.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     aria-label={sosmed.platform}
                     className="btn btn-circle btn-sm btn-ghost bg-white/10 hover:bg-white/20 text-white"
                   >
@@ -261,25 +310,38 @@ export default function Footer({ items = [] }: FooterProps) {
                 ))}
               </div>
             )}
-            
           </div>
 
           {/* Kolom Kanan: Hubungi Kami & Cek Status */}
           <div className="flex flex-col gap-4">
             <h6 className="font-bold text-white footer-title opacity-100">Hubungi Kami</h6>
             <div className="flex flex-col gap-3 text-sm">
-              <a href={waUtamaLink} target="_blank" rel="noopener noreferrer" className="flex items-center gap-3 transition-colors hover:text-black">
-                <Phone size={16} /><span>{waUtama.nomor}</span>
+              <a
+                href={waUtamaLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-3 transition-colors hover:text-black"
+              >
+                <Phone size={16} />
+                <span>{waUtama.nomor}</span>
               </a>
               <div className="flex items-center gap-3">
                 <Mail size={16} /> <span>{emailPerusahaan}</span>
               </div>
-              <a href={linkGmaps} target="_blank" rel="noopener noreferrer" className="flex items-start gap-3 transition-colors hover:text-black group">
-                <MapPin size={16} className="mt-0.5 shrink-0 transition-transform group-hover:scale-110" /> 
+              <a
+                href={linkGmaps}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-start gap-3 transition-colors hover:text-black group"
+              >
+                <MapPin
+                  size={16}
+                  className="mt-0.5 shrink-0 transition-transform group-hover:scale-110"
+                />
                 <span className="leading-snug line-clamp-2">{alamatLengkap}</span>
               </a>
             </div>
-            
+
             <div className="mt-8">
               <h6 className="mb-3 font-bold text-white footer-title opacity-100">
                 Cek Status Pesanan
@@ -308,51 +370,54 @@ export default function Footer({ items = [] }: FooterProps) {
           </div>
         </div>
 
-        {/* BAGIAN BAWAH UTAMA: METODE PEMBAYARAN & JASA PENGIRIMAN */}
+        {/* METODE PEMBAYARAN & JASA PENGIRIMAN */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8 pt-8 mt-4 border-t border-white/20">
-          
-          {/* Metode Pembayaran */}
           <div>
-            <h6 className="text-[10px] font-black uppercase tracking-widest opacity-70 mb-3">Metode Pembayaran</h6>
+            <h6 className="text-[10px] font-black uppercase tracking-widest opacity-70 mb-3">
+              Metode Pembayaran
+            </h6>
             <div className="flex flex-wrap items-center gap-2">
               {metodePembayaran.map((bank, index) => (
-                <div key={index} className="relative overflow-hidden bg-white rounded-lg shadow-sm h-9 w-14 group" title={`${bank.nama_metode} - ${bank.no_rekening}`}>
-                  <Image 
-                    src={bank.icon_url} 
-                    alt={bank.nama_metode} 
-                    fill 
-                    unoptimized 
-                    className="object-contain p-1.5" 
+                <div
+                  key={index}
+                  className="relative overflow-hidden bg-white rounded-lg shadow-sm h-9 w-14 group"
+                  title={`${bank.nama_metode} - ${bank.no_rekening}`}
+                >
+                  <Image
+                    src={bank.icon_url}
+                    alt={bank.nama_metode}
+                    fill
+                    unoptimized
+                    className="object-contain p-1.5"
                   />
                 </div>
               ))}
             </div>
             {teksPembayaran && (
-              <p className="text-[10px] mt-2 opacity-70 font-medium">
-                {teksPembayaran}
-              </p>
+              <p className="text-[10px] mt-2 opacity-70 font-medium">{teksPembayaran}</p>
             )}
           </div>
 
-          {/* Jasa Pengiriman */}
           <div>
-            <h6 className="text-[10px] font-black uppercase tracking-widest opacity-70 mb-3">Jasa Pengiriman</h6>
+            <h6 className="text-[10px] font-black uppercase tracking-widest opacity-70 mb-3">
+              Jasa Pengiriman
+            </h6>
             <div className="flex flex-wrap items-center gap-2">
               {kurirEkspedisi.length > 0 ? (
                 kurirEkspedisi.map((kurir, index) => (
-                  <div 
-                    key={index} 
+                  <div
+                    key={index}
                     className="flex items-center justify-center bg-white rounded-lg px-2.5 py-1.5 h-9 w-14 group transition-all shadow-sm overflow-hidden"
                     title={kurir.name}
                   >
                     {kurir.logo_url ? (
                       <div className="relative h-6 w-12">
-                        <Image 
-                          src={kurir.logo_url} 
-                          alt={kurir.name} 
-                          fill 
-                          unoptimized 
-                          className="object-contain" 
+                        <Image
+                          src={kurir.logo_url}
+                          alt={kurir.name}
+                          fill
+                          unoptimized
+                          className="object-contain"
                         />
                       </div>
                     ) : (
@@ -370,29 +435,56 @@ export default function Footer({ items = [] }: FooterProps) {
               )}
             </div>
           </div>
-
         </div>
 
+        {/* DAFTAR LINK SELURUH KOTA (HIDDEN) */}
+        {cities.length > 0 && (
+          <div className="hidden pt-8 mt-8 border-t border-white/20">
+            <h6 className="text-[10px] font-black uppercase tracking-widest opacity-80 mb-3">
+              Area Layanan Percetakan Seluruh Indonesia ({cities.length} Kota/Kabupaten)
+            </h6>
+
+            <div className="flex flex-wrap gap-x-2 gap-y-1 text-xs opacity-90">
+              {cities.map((city, idx) => {
+                const label = city.type
+                  ? `${toTitleCase(city.type)} ${toTitleCase(city.city_name)}`
+                  : toTitleCase(city.city_name);
+
+                return (
+                  <span key={city.city_id || city.slug} className="inline-flex items-center gap-2">
+                    <Link
+                      href={`/digital-printing/percetakan-${city.slug}`}
+                      className="hover:underline hover:text-black transition-colors"
+                    >
+                      {label}
+                    </Link>
+                    {idx < cities.length - 1 && <span className="opacity-50">|</span>}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Baris Bawah / Copyright */}
       <div className="py-6 bg-black/15">
         <div className="container flex flex-col items-center justify-between gap-4 px-4 mx-auto text-[10px] font-bold tracking-wider uppercase md:px-8 md:flex-row">
-          <p className="opacity-80">© {new Date().getFullYear()} {namaWebsite} - Percetakan Online Indonesia</p>
+          <p className="opacity-80">
+            © {new Date().getFullYear()} {namaWebsite} - Percetakan Online Indonesia
+          </p>
           <div className="flex flex-wrap justify-center gap-4 md:gap-6">
-            
-            {halamanStatis && halamanStatis.length > 0 && (
+            {halamanStatis &&
+              halamanStatis.length > 0 &&
               halamanStatis.map((halaman) => (
-                <Link 
-                  key={halaman.id} 
-                  href={`/${halaman.slug}`} 
+                <Link
+                  key={halaman.id}
+                  href={`/${halaman.slug}`}
                   className="transition-colors opacity-80 hover:opacity-100 hover:text-black"
                 >
                   {halaman.judul}
                 </Link>
-              ))
-            )}
-
+              ))}
           </div>
         </div>
       </div>

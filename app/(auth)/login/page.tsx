@@ -1,7 +1,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { ArrowLeft } from "lucide-react";
-import LoginForm from "@/app/(auth)/login/LoginForm";
+import LoginFormWA from "@/app/(auth)/login/LoginFormWA";
 import { Metadata } from "next";
 import { getPengaturan } from "@/services/pengaturanWebService";
 
@@ -40,7 +40,7 @@ export default async function LoginPage() {
             <div className="h-1.5 w-8 bg-primary rounded-full"></div>
           </div>
 
-          <LoginForm />
+          <LoginFormWA />
 
           <p className="mt-10 text-center text-[11px] font-medium opacity-50 uppercase tracking-wider">
             Belum punya akun?{" "}

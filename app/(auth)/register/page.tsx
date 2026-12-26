@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
-import RegisterForm from "@/app/(auth)/register/RegisterForm";
+import RegisterFormWA from "@/app/(auth)/register/RegisterFormWA";
 import Image from "next/image";
 import { Metadata } from "next";
 import { getPengaturan } from "@/services/pengaturanWebService";
@@ -40,7 +40,7 @@ export default async function RegisterPage() {
             <div className="h-1.5 w-8 bg-primary rounded-full"></div>
           </div>
 
-          <RegisterForm />
+          <RegisterFormWA />
 
           <p className="mt-10 text-center text-[11px] font-medium opacity-50">
             Sudah punya akun?

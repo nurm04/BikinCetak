@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { MessageCircle, X, Phone, Mail } from "lucide-react";
 
 export default function ChatFloatingButton() {
@@ -67,8 +68,22 @@ export default function ChatFloatingButton() {
               Pilih layanan bantuan untuk terhubung dengan tim kami.
             </p>
 
+            <Link
+              href="/live-chat"
+              onClick={() => setIsOpen(false)}
+              className="flex items-center gap-3.5 p-3.5 rounded-xl border border-base-300 hover:border-primary hover:bg-primary/5 transition"
+            >
+              <div className="w-10 h-10 rounded-full bg-primary/15 text-primary flex items-center justify-center shrink-0">
+                <MessageCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-bold text-sm">Live Chat</div>
+                <div className="text-xs opacity-65">Konsultasi, rekomendasi & pesanan</div>
+              </div>
+            </Link>
+
             <a
-              href="https://wa.me/6283831862770?text=Halo%20BikinCetak%2C%20saya%20ingin%20bertanya%20terkait%20layanan%20cetak."
+              href="https://wa.me/6281213139490?text=Halo%20BikinCetak%2C%20saya%20ingin%20bertanya%20terkait%20layanan%20cetak."
               target="_blank"
               rel="noopener noreferrer"
               className="flex items-center gap-3.5 p-3.5 rounded-xl border border-base-300 hover:border-primary hover:bg-primary/5 transition"
@@ -79,21 +94,6 @@ export default function ChatFloatingButton() {
               <div>
                 <div className="font-bold text-sm">CS Layanan Cetak</div>
                 <div className="text-xs opacity-65">Fast response (08.00 - 17.00)</div>
-              </div>
-            </a>
-
-            <a
-              href="https://wa.me/6283831862770?text=Halo%20BikinCetak%2C%20saya%20ingin%20konfirmasi%20pesanan%20atau%20pengiriman."
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-3.5 p-3.5 rounded-xl border border-base-300 hover:border-primary hover:bg-primary/5 transition"
-            >
-              <div className="w-10 h-10 rounded-full bg-warning/15 text-warning flex items-center justify-center shrink-0">
-                <Phone className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="font-bold text-sm">CS Komplain & Pengiriman</div>
-                <div className="text-xs opacity-65">Bantuan status & pengiriman</div>
               </div>
             </a>
 
