@@ -142,7 +142,7 @@ export default function Footer({ items = [] }: FooterProps) {
   const buildProductHref = (productName: string): string => {
     const productSlug = slugify(productName);
     if (citySlug) {
-      return `/print/cetak-${productSlug}-di-${citySlug}`;
+      return `/print/${productSlug}-di-${citySlug}`;
     }
     return `/produk/${productSlug}`;
   };

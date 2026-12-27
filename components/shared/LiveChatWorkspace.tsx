@@ -3,8 +3,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  Ban,
   Camera,
   Check,
+  CheckCheck,
   ChevronLeft,
   CornerUpLeft,
   FileText,
@@ -39,6 +41,7 @@ import {
   RoomChatInfo,
   sendPesanChat,
   SumberAmbilLampiran,
+  tandaiPesanDibaca,
   terimaRekomendasiJadiPesanan,
   toggleBintangPesan,
   updatePesanChat,
@@ -79,9 +82,15 @@ interface NetworkConnectionInfo {
 
 type NetworkQuality = "online" | "slow" | "offline";
 
+type ExtendedPesanChat = PesanChat & {
+  deleted_at?: string | null;
+  dihapus_pada?: string | null;
+  is_deleted?: boolean;
+};
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 const PAGE_SIZE = 50;
-const DELETE_WINDOW_MS = 10 * 60 * 1000;
+const EDIT_DELETE_WINDOW_MS = 10 * 60 * 1000;
 const ALLOWED_IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "tif", "tiff", "webp"];
 const MAX_UPLOAD_SIZE_BYTES = 200 * 1024 * 1024;
 const SESSION_ACTIVE_KEY = "bikincetak_livechat_active_key";
@@ -111,12 +120,41 @@ function formatJam(iso?: string | null) {
   return d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
 }
 
-function canCustomerDeleteMessage(msg: PesanChat, nowMs: number = Date.now()): boolean {
+function isMessageDeleted(msg: PesanChat): boolean {
+  const m = msg as ExtendedPesanChat;
+  return Boolean(m.deleted_at || m.dihapus_pada || m.is_deleted);
+}
+
+function getDeletedLabel(msg: PesanChat): string {
+  return msg.tipe_pengirim === "customer"
+    ? "Anda menghapus pesan ini"
+    : "Pesan ini dihapus";
+}
+
+function getCustomerReceipt(msg: PesanChat): {
+  state: "sent" | "delivered" | "read";
+  title: string;
+} | null {
+  if (msg.tipe_pengirim !== "customer") return null;
+
+  if (msg.waktu_dibaca) {
+    return { state: "read", title: `Dibaca ${formatJam(msg.waktu_dibaca)}` };
+  }
+
+  if (msg.waktu_terkirim || msg.id_pesan_chat) {
+    return { state: "delivered", title: "Terkirim (belum dibaca)" };
+  }
+
+  return { state: "sent", title: "Belum diterima" };
+}
+
+function canCustomerModifyMessage(msg: PesanChat, nowMs: number = Date.now()): boolean {
+  if (isMessageDeleted(msg)) return false;
   if (msg.tipe_pengirim !== "customer") return false;
   if (!msg.created_at) return false;
   const createdMs = new Date(msg.created_at).getTime();
   if (Number.isNaN(createdMs)) return false;
-  return nowMs - createdMs <= DELETE_WINDOW_MS;
+  return nowMs - createdMs <= EDIT_DELETE_WINDOW_MS;
 }
 
 function hitungEstimasiRekomendasi(rek: RekomendasiChat) {
@@ -158,24 +196,40 @@ function hasDraggedFiles(dt?: DataTransfer | null) {
 }
 
 function normalizeStarredMessage(row: PesanBintangItem): PesanChat | null {
-  const raw = row.pesan;
+  const raw = row.pesan as ExtendedPesanChat | undefined;
   const rawId = raw?.id_pesan_chat ?? row.id_pesan_chat ?? row.id;
   if (!raw && rawId === undefined) return null;
 
   return {
-    ...(raw as PesanChat),
+    ...(raw as ExtendedPesanChat),
     id_pesan_chat: String(rawId),
     jenis_pesan: raw?.jenis_pesan || "text",
     tipe_pengirim: raw?.tipe_pengirim || "customer",
     created_at: raw?.created_at ?? "",
     is_starred: true,
-  };
+    deleted_at: raw?.deleted_at ?? null,
+    dihapus_pada: raw?.dihapus_pada ?? null,
+    is_deleted: raw ? isMessageDeleted(raw) : false,
+  } as PesanChat;
 }
 
 function mergeMessagesChrono(existing: PesanChat[], incoming: PesanChat[]): PesanChat[] {
   const map = new Map<string, PesanChat>();
   for (const m of existing) map.set(m.id_pesan_chat, m);
-  for (const m of incoming) map.set(m.id_pesan_chat, m);
+  for (const m of incoming) {
+    const prev = map.get(m.id_pesan_chat) as ExtendedPesanChat | undefined;
+    const inc = m as ExtendedPesanChat;
+    const deleted = isMessageDeleted(inc) || (prev ? isMessageDeleted(prev) : false);
+    map.set(m.id_pesan_chat, {
+      ...prev,
+      ...inc,
+      waktu_dibaca: inc.waktu_dibaca ?? prev?.waktu_dibaca ?? null,
+      deleted_at:
+        inc.deleted_at ?? prev?.deleted_at ?? (deleted ? new Date().toISOString() : null),
+      dihapus_pada: inc.dihapus_pada ?? prev?.dihapus_pada ?? null,
+      is_deleted: deleted,
+    } as PesanChat);
+  }
   return Array.from(map.values()).sort((a, b) => {
     const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
     const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
@@ -255,6 +309,7 @@ export default function LiveChatWorkspace({
   const isFetchingOlderRef = useRef(false);
   const isLeavingPageRef = useRef(false);
   const wasOfflineRef = useRef(false);
+  const markedReadIdsRef = useRef<Set<string>>(new Set());
 
   const [roomKey, setRoomKey] = useState<string>("room_default");
   const [room, setRoom] = useState<RoomChatInfo | null>(initialRoom);
@@ -301,7 +356,6 @@ export default function LiveChatWorkspace({
 
   const isOffline = networkState.quality === "offline";
 
-  // Perbarui timestamp referensi batas hapus 10 menit secara berkala
   useEffect(() => {
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
@@ -334,6 +388,42 @@ export default function LiveChatWorkspace({
     []
   );
 
+  const syncReadReceiptsForIncoming = useCallback(
+    async (list: PesanChat[]) => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+
+      const unreadStaffMsgs = list.filter(
+        (m) =>
+          m.tipe_pengirim === "staf" &&
+          !m.waktu_dibaca &&
+          !markedReadIdsRef.current.has(m.id_pesan_chat)
+      );
+
+      if (unreadStaffMsgs.length === 0) return;
+
+      const latest = unreadStaffMsgs[unreadStaffMsgs.length - 1];
+      unreadStaffMsgs.forEach((m) => markedReadIdsRef.current.add(m.id_pesan_chat));
+
+      const nowIso = new Date().toISOString();
+      setMessages((prev) => {
+        const next = prev.map((m) =>
+          m.tipe_pengirim === "staf" && !m.waktu_dibaca
+            ? { ...m, waktu_dibaca: nowIso }
+            : m
+        );
+        saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
+        return next;
+      });
+
+      const res = await tandaiPesanDibaca(latest.id_pesan_chat);
+      if (!res.error) {
+        void markRoomAsRead();
+        void invalidateLiveChatCache(roomKey);
+      }
+    },
+    [hasMore, loadedPages, maxLoadedPage, roomKey, saveSessionStore]
+  );
+
   const syncLatestMessages = useCallback(
     async (options?: { forceRefresh?: boolean; includeRoom?: boolean }) => {
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
@@ -357,6 +447,7 @@ export default function LiveChatWorkspace({
               maxLoadedPage,
               hasMore
             );
+            void syncReadReceiptsForIncoming(merged);
             return merged;
           });
         }
@@ -364,10 +455,9 @@ export default function LiveChatWorkspace({
         setSyncingNetwork(false);
       }
     },
-    [hasMore, loadedPages, maxLoadedPage, roomKey, saveSessionStore]
+    [hasMore, loadedPages, maxLoadedPage, roomKey, saveSessionStore, syncReadReceiptsForIncoming]
   );
 
-  // Monitor kondisi jaringan browser setelah hidrasi + auto-sync saat kembali online
   useEffect(() => {
     const navWithConn = navigator as Navigator & {
       connection?: NetworkConnectionInfo;
@@ -402,7 +492,6 @@ export default function LiveChatWorkspace({
     };
   }, [syncLatestMessages]);
 
-  // Boot: pulihkan cache sesi jika habis F5, lalu sinkronkan halaman 1 (50 pesan terbaru)
   useEffect(() => {
     let cancelled = false;
 
@@ -456,6 +545,7 @@ export default function LiveChatWorkspace({
             Math.max(maxLoadedPage, 1),
             nextHasMore
           );
+          void syncReadReceiptsForIncoming(merged);
           return merged;
         });
         if (initialMessages.length === 0 && messages.length === 0) {
@@ -816,7 +906,6 @@ export default function LiveChatWorkspace({
     };
   }, []);
 
-  // Polling ringan: adaptif terhadap kondisi jaringan & pause saat offline/hidden
   useEffect(() => {
     const pollMs = networkState.quality === "slow" ? 25000 : 12000;
     const interval = setInterval(async () => {
@@ -1081,7 +1170,18 @@ export default function LiveChatWorkspace({
     );
   };
 
-  const handleSaveEdit = async (idPesanChat: string) => {
+  const handleSaveEdit = async (msg: PesanChat) => {
+    if (!canCustomerModifyMessage(msg, Date.now())) {
+      setEditingMsg(null);
+      setPopup({
+        isOpen: true,
+        title: "Batas Waktu Terlewati",
+        message: "Pesan yang sudah dikirim lebih dari 10 menit tidak dapat diubah.",
+        type: "warning",
+      });
+      return;
+    }
+
     if (!editText.trim()) {
       setPopup({
         isOpen: true,
@@ -1092,6 +1192,7 @@ export default function LiveChatWorkspace({
       return;
     }
 
+    const idPesanChat = msg.id_pesan_chat;
     const res = await updatePesanChat(idPesanChat, editText.trim());
     if (res.error || !res.data) {
       setPopup({
@@ -1124,11 +1225,11 @@ export default function LiveChatWorkspace({
   };
 
   const handleDelete = async (msg: PesanChat) => {
-    if (!canCustomerDeleteMessage(msg, Date.now())) {
+    if (!canCustomerModifyMessage(msg, Date.now())) {
       setPopup({
         isOpen: true,
         title: "Batas Waktu Terlewati",
-        message: "Pesan yang sudah lebih dari 10 menit tidak dapat dihapus.",
+        message: "Pesan yang sudah dikirim lebih dari 10 menit tidak dapat dihapus.",
         type: "warning",
       });
       return;
@@ -1145,14 +1246,43 @@ export default function LiveChatWorkspace({
       });
       return;
     }
+
+    const deletedAt = new Date().toISOString();
     void invalidateLiveChatCache(roomKey);
     setMessages((prev) => {
-      const next = prev.filter((m) => m.id_pesan_chat !== idPesanChat);
+      const next = prev.map((m) =>
+        m.id_pesan_chat === idPesanChat
+          ? ({
+              ...m,
+              isi_pesan: null,
+              lampiran: [],
+              rekomendasi: null,
+              deleted_at: deletedAt,
+              dihapus_pada: deletedAt,
+              is_deleted: true,
+            } as ExtendedPesanChat)
+          : m
+      );
       saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
       return next;
     });
     setStarredList((prev) =>
-      prev.filter((row) => (row.pesan?.id_pesan_chat || row.id_pesan_chat) !== idPesanChat)
+      prev.map((row) => {
+        const rowId = row.pesan?.id_pesan_chat || row.id_pesan_chat;
+        if (rowId !== idPesanChat || !row.pesan) return row;
+        return {
+          ...row,
+          pesan: {
+            ...row.pesan,
+            isi_pesan: null,
+            lampiran: [],
+            rekomendasi: null,
+            deleted_at: deletedAt,
+            dihapus_pada: deletedAt,
+            is_deleted: true,
+          } as ExtendedPesanChat,
+        };
+      })
     );
   };
 
@@ -1267,11 +1397,13 @@ export default function LiveChatWorkspace({
     options?: { attachRef?: boolean; keyPrefix?: string }
   ) => {
     const isCustomer = msg.tipe_pengirim === "customer";
-    const canDelete = canCustomerDeleteMessage(msg, nowMs);
+    const deleted = isMessageDeleted(msg);
+    const canModify = canCustomerModifyMessage(msg, nowMs);
+    const receipt = getCustomerReceipt(msg);
     const replyTargetId = msg.balas_ke_id_pesan_chat ?? msg.balas_ke?.id_pesan_chat;
     const replied =
       (replyTargetId ? messageMap.get(replyTargetId) : null) ?? msg.balas_ke;
-    const hasReplyMeta = Boolean(replyTargetId || replied);
+    const hasReplyMeta = !deleted && Boolean(replyTargetId || replied);
     const reactKey = options?.keyPrefix
       ? `${options.keyPrefix}-${msg.id_pesan_chat}`
       : msg.id_pesan_chat;
@@ -1291,7 +1423,11 @@ export default function LiveChatWorkspace({
         <div
           className={`relative w-fit max-w-[86%] md:max-w-[66%] px-3.5 py-2 rounded-xl shadow-xs transition-shadow ${
             isCustomer
-              ? "bg-primary text-primary-content rounded-tr-xs"
+              ? deleted
+                ? "bg-primary/75 text-primary-content/90 rounded-tr-xs"
+                : "bg-primary text-primary-content rounded-tr-xs"
+              : deleted
+              ? "bg-base-100/85 text-base-content/70 border border-base-content/15 rounded-tl-xs"
               : "bg-base-100 text-base-content border border-base-content/10 rounded-tl-xs"
           } ${
             highlightedId === msg.id_pesan_chat
@@ -1299,271 +1435,324 @@ export default function LiveChatWorkspace({
               : ""
           }`}
         >
-          {!isCustomer && msg.pengirim?.name && (
-            <p className="text-[11px] font-bold text-primary mb-0.5">
-              {msg.pengirim.name}
-            </p>
-          )}
-
-          {hasReplyMeta && (
-            <button
-              type="button"
-              onClick={() => handleReplyClick(replyTargetId, replied)}
-              className={`block w-full text-left px-2.5 py-1.5 mb-1.5 text-xs rounded-md border-l-4 cursor-pointer transition hover:opacity-90 ${
-                isCustomer
-                  ? "bg-black/15 border-white/85"
-                  : "bg-base-200 border-primary"
-              }`}
-            >
-              <p className="line-clamp-2 opacity-90">
-                {replied?.isi_pesan || "Lampiran"}
-              </p>
-            </button>
-          )}
-
-          {editingMsg?.id_pesan_chat === msg.id_pesan_chat ? (
-            <div className="space-y-2 min-w-55">
-              <textarea
-                value={editText}
-                onChange={(e) => setEditText(e.target.value)}
-                className="w-full text-xs textarea textarea-bordered text-base-content bg-base-100 rounded-xl"
-                rows={2}
-              />
-              <div className="flex justify-end gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setEditingMsg(null)}
-                  className="btn btn-ghost btn-xs rounded-lg"
-                >
-                  Batal
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSaveEdit(msg.id_pesan_chat)}
-                  className="btn btn-neutral btn-xs rounded-lg"
-                >
-                  Simpan
-                </button>
+          {deleted ? (
+            <div className="space-y-0.5">
+              {!isCustomer && msg.pengirim?.name && (
+                <p className="text-[11px] font-bold text-primary/80">
+                  {msg.pengirim.name}
+                </p>
+              )}
+              <div className="flex items-end justify-end gap-2.5">
+                <div className="flex items-center gap-2 text-xs italic opacity-90">
+                  <Ban size={14} className="shrink-0 opacity-80" />
+                  <span>{getDeletedLabel(msg)}</span>
+                </div>
+                <span className="text-[10px] opacity-75 whitespace-nowrap shrink-0 leading-none pb-0.5">
+                  {formatJam(msg.created_at)}
+                </span>
+                {receipt && (
+                  <span
+                    title={receipt.title}
+                    className="inline-flex items-center shrink-0 pb-0.5"
+                  >
+                    {receipt.state === "sent" ? (
+                      <Check size={13} className="opacity-80" />
+                    ) : receipt.state === "delivered" ? (
+                      <CheckCheck size={13} className="opacity-80" />
+                    ) : (
+                      <CheckCheck size={13} className="text-sky-200" />
+                    )}
+                  </span>
+                )}
               </div>
             </div>
           ) : (
             <>
-              {msg.lampiran && msg.lampiran.length > 0 && (
-                <div className="mb-1.5 space-y-1.5">
-                  {msg.lampiran.map((lamp) => {
-                    const url = lamp.path_file
-                      ? `${API_URL}/storage/${lamp.path_file}`
-                      : logoUtama;
-                    const isImg = lamp.mime_type?.startsWith("image/");
-
-                    return isImg ? (
-                      <a
-                        key={lamp.id_lampiran}
-                        href={url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="block overflow-hidden rounded-lg bg-black/10"
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={url}
-                          alt={lamp.nama_file}
-                          loading="lazy"
-                          className="block max-w-full max-h-80 w-auto h-auto object-contain rounded-lg"
-                        />
-                      </a>
-                    ) : (
-                      <a
-                        key={lamp.id_lampiran}
-                        href={url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className={`flex items-center gap-2 px-3 py-2 text-xs rounded-lg ${
-                          isCustomer
-                            ? "bg-black/15"
-                            : "bg-base-200 border border-base-content/10"
-                        }`}
-                      >
-                        <FileText size={16} className="shrink-0" />
-                        <span className="truncate">{lamp.nama_file}</span>
-                      </a>
-                    );
-                  })}
-                </div>
+              {!isCustomer && msg.pengirim?.name && (
+                <p className="text-[11px] font-bold text-primary mb-0.5">
+                  {msg.pengirim.name}
+                </p>
               )}
 
-              {msg.jenis_pesan === "lokasi" && msg.latitude && msg.longitude && (
-                <a
-                  href={`https://maps.google.com/?q=${msg.latitude},${msg.longitude}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 mb-1 text-xs font-bold underline"
+              {hasReplyMeta && (
+                <button
+                  type="button"
+                  onClick={() => handleReplyClick(replyTargetId, replied)}
+                  className={`block w-full text-left px-2.5 py-1.5 mb-1.5 text-xs rounded-md border-l-4 cursor-pointer transition hover:opacity-90 ${
+                    isCustomer
+                      ? "bg-black/15 border-white/85"
+                      : "bg-base-200 border-primary"
+                  }`}
                 >
-                  <MapPin size={14} />
-                  <span>{msg.nama_lokasi || "Buka di Google Maps"}</span>
-                </a>
+                  <p className="line-clamp-2 opacity-90">
+                    {replied && isMessageDeleted(replied)
+                      ? getDeletedLabel(replied)
+                      : replied?.isi_pesan || "Lampiran"}
+                  </p>
+                </button>
               )}
 
-              {msg.jenis_pesan === "rekomendasi_produk" && msg.rekomendasi && (
-                <div className="p-3.5 mt-1 mb-1.5 space-y-2.5 border bg-base-100 text-base-content rounded-xl border-base-content/10 min-w-62.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-primary">
-                      <Package size={13} /> Rekomendasi Produk
-                    </span>
-                    <span
-                      className={`badge badge-xs font-bold uppercase ${
-                        msg.rekomendasi.status_respon === "disetujui"
-                          ? "badge-success text-white"
-                          : msg.rekomendasi.status_respon === "ditolak"
-                          ? "badge-error text-white"
-                          : "badge-warning"
-                      }`}
+              {editingMsg?.id_pesan_chat === msg.id_pesan_chat ? (
+                <div className="space-y-2 min-w-55">
+                  <textarea
+                    value={editText}
+                    onChange={(e) => setEditText(e.target.value)}
+                    className="w-full text-xs textarea textarea-bordered text-base-content bg-base-100 rounded-xl"
+                    rows={2}
+                  />
+                  <div className="flex justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setEditingMsg(null)}
+                      className="btn btn-ghost btn-xs rounded-lg"
                     >
-                      {msg.rekomendasi.status_respon}
-                    </span>
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveEdit(msg)}
+                      className="btn btn-neutral btn-xs rounded-lg"
+                    >
+                      Simpan
+                    </button>
                   </div>
+                </div>
+              ) : (
+                <>
+                  {msg.lampiran && msg.lampiran.length > 0 && (
+                    <div className="mb-1.5 space-y-1.5">
+                      {msg.lampiran.map((lamp) => {
+                        const url = lamp.path_file
+                          ? `${API_URL}/storage/${lamp.path_file}`
+                          : logoUtama;
+                        const isImg = lamp.mime_type?.startsWith("image/");
 
-                  <div className="space-y-1.5">
-                    {(msg.rekomendasi.items ?? []).map((item) => (
-                      <div
-                        key={item.id}
-                        className="p-2.5 border bg-base-200/60 rounded-lg border-base-content/10"
-                      >
-                        <div className="flex items-start justify-between gap-2 text-xs font-bold">
-                          <span>{item.nama_produk_snapshot}</span>
-                          <span className="text-primary shrink-0">{item.jumlah}x</span>
-                        </div>
-                        <div className="flex items-center justify-between mt-0.5 text-[11px] opacity-70">
-                          <span>{item.estimasi_pengerjaan_snapshot || "Reguler"}</span>
-                          <span>{formatRupiah(item.harga_satuan_snapshot)}</span>
-                        </div>
-                        {(item.finishing ?? []).length > 0 && (
-                          <div className="flex flex-wrap gap-1 mt-1.5">
-                            {item.finishing!.map((f) => (
-                              <span key={f.id} className="badge badge-ghost badge-xs">
-                                +{f.nama_finishing_snapshot}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
+                        return isImg ? (
+                          <a
+                            key={lamp.id_lampiran}
+                            href={url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="block overflow-hidden rounded-lg bg-black/10"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={url}
+                              alt={lamp.nama_file}
+                              loading="lazy"
+                              className="block max-w-full max-h-80 w-auto h-auto object-contain rounded-lg"
+                            />
+                          </a>
+                        ) : (
+                          <a
+                            key={lamp.id_lampiran}
+                            href={url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className={`flex items-center gap-2 px-3 py-2 text-xs rounded-lg ${
+                              isCustomer
+                                ? "bg-black/15"
+                                : "bg-base-200 border border-base-content/10"
+                            }`}
+                          >
+                            <FileText size={16} className="shrink-0" />
+                            <span className="truncate">{lamp.nama_file}</span>
+                          </a>
+                        );
+                      })}
+                    </div>
+                  )}
 
-                  <div className="flex items-center justify-between pt-1.5 text-xs font-black border-t border-base-content/10">
-                    <span className="uppercase opacity-60">Total</span>
-                    <span className="text-sm text-primary">
-                      {formatRupiah(hitungEstimasiRekomendasi(msg.rekomendasi))}
-                    </span>
-                  </div>
+                  {msg.jenis_pesan === "lokasi" && msg.latitude && msg.longitude && (
+                    <a
+                      href={`https://maps.google.com/?q=${msg.latitude},${msg.longitude}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 mb-1 text-xs font-bold underline"
+                    >
+                      <MapPin size={14} />
+                      <span>{msg.nama_lokasi || "Buka di Google Maps"}</span>
+                    </a>
+                  )}
 
-                  <div className="flex flex-wrap gap-2">
-                    {msg.rekomendasi.id_pesan_terkait ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          router.push(`/pesanan/${msg.rekomendasi!.id_pesan_terkait}`)
-                        }
-                        className="w-full btn btn-success btn-xs rounded-lg text-white font-bold"
-                      >
-                        <Check size={13} /> Sudah Jadi Pesanan
-                      </button>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          disabled={busyRekId === msg.rekomendasi.id_rekomendasi}
-                          onClick={() =>
-                            handleJadikanPesanan(msg.rekomendasi!.id_rekomendasi)
-                          }
-                          className="flex-1 btn btn-primary btn-xs rounded-lg font-black uppercase"
+                  {msg.jenis_pesan === "rekomendasi_produk" && msg.rekomendasi && (
+                    <div className="p-3.5 mt-1 mb-1.5 space-y-2.5 border bg-base-100 text-base-content rounded-xl border-base-content/10 min-w-62.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-primary">
+                          <Package size={13} /> Rekomendasi Produk
+                        </span>
+                        <span
+                          className={`badge badge-xs font-bold uppercase ${
+                            msg.rekomendasi.status_respon === "disetujui"
+                              ? "badge-success text-white"
+                              : msg.rekomendasi.status_respon === "ditolak"
+                              ? "badge-error text-white"
+                              : "badge-warning"
+                          }`}
                         >
-                          <ShoppingBag size={13} />
-                          <span>Jadikan Pesanan</span>
-                        </button>
-                        {msg.rekomendasi.status_respon === "menunggu" && (
+                          {msg.rekomendasi.status_respon}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {(msg.rekomendasi.items ?? []).map((item) => (
+                          <div
+                            key={item.id}
+                            className="p-2.5 border bg-base-200/60 rounded-lg border-base-content/10"
+                          >
+                            <div className="flex items-start justify-between gap-2 text-xs font-bold">
+                              <span>{item.nama_produk_snapshot}</span>
+                              <span className="text-primary shrink-0">{item.jumlah}x</span>
+                            </div>
+                            <div className="flex items-center justify-between mt-0.5 text-[11px] opacity-70">
+                              <span>{item.estimasi_pengerjaan_snapshot || "Reguler"}</span>
+                              <span>{formatRupiah(item.harga_satuan_snapshot)}</span>
+                            </div>
+                            {(item.finishing ?? []).length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-1.5">
+                                {item.finishing!.map((f) => (
+                                  <span key={f.id} className="badge badge-ghost badge-xs">
+                                    +{f.nama_finishing_snapshot}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1.5 text-xs font-black border-t border-base-content/10">
+                        <span className="uppercase opacity-60">Total</span>
+                        <span className="text-sm text-primary">
+                          {formatRupiah(hitungEstimasiRekomendasi(msg.rekomendasi))}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        {msg.rekomendasi.id_pesan_terkait ? (
                           <button
                             type="button"
-                            disabled={busyRekId === msg.rekomendasi.id_rekomendasi}
                             onClick={() =>
-                              handleResponRek(msg.rekomendasi!.id_rekomendasi, "ditolak")
+                              router.push(`/pesanan/${msg.rekomendasi!.id_pesan_terkait}`)
                             }
-                            className="btn btn-ghost btn-xs rounded-lg text-error"
+                            className="w-full btn btn-success btn-xs rounded-lg text-white font-bold"
                           >
-                            Tolak
+                            <Check size={13} /> Sudah Jadi Pesanan
                           </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busyRekId === msg.rekomendasi.id_rekomendasi}
+                              onClick={() =>
+                                handleJadikanPesanan(msg.rekomendasi!.id_rekomendasi)
+                              }
+                              className="flex-1 btn btn-primary btn-xs rounded-lg font-black uppercase"
+                            >
+                              <ShoppingBag size={13} />
+                              <span>Jadikan Pesanan</span>
+                            </button>
+                            {msg.rekomendasi.status_respon === "menunggu" && (
+                              <button
+                                type="button"
+                                disabled={busyRekId === msg.rekomendasi.id_rekomendasi}
+                                onClick={() =>
+                                  handleResponRek(msg.rekomendasi!.id_rekomendasi, "ditolak")
+                                }
+                                className="btn btn-ghost btn-xs rounded-lg text-error"
+                              >
+                                Tolak
+                              </button>
+                            )}
+                          </>
                         )}
-                      </>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-end justify-end gap-2">
+                    {msg.isi_pesan && (
+                      <p className="text-sm leading-snug whitespace-pre-wrap wrap-break-word mr-auto">
+                        {msg.isi_pesan}
+                      </p>
+                    )}
+                    <span className="text-[10px] opacity-75 whitespace-nowrap shrink-0 leading-none pb-0.5">
+                      {msg.waktu_diedit ? "diedit " : ""}
+                      {formatJam(msg.created_at)}
+                    </span>
+                    {receipt && (
+                      <span
+                        title={receipt.title}
+                        className="inline-flex items-center shrink-0 pb-0.5"
+                      >
+                        {receipt.state === "sent" ? (
+                          <Check size={13} className="opacity-80" />
+                        ) : receipt.state === "delivered" ? (
+                          <CheckCheck size={13} className="opacity-80" />
+                        ) : (
+                          <CheckCheck size={13} className="text-sky-200" />
+                        )}
+                      </span>
                     )}
                   </div>
-                </div>
+                </>
               )}
-
-              <div className="flex items-end justify-end gap-2.5">
-                {msg.isi_pesan && (
-                  <p className="text-sm leading-snug whitespace-pre-wrap wrap-break-word mr-auto">
-                    {msg.isi_pesan}
-                  </p>
-                )}
-                <span className="text-[10px] opacity-75 whitespace-nowrap shrink-0 leading-none pb-0.5">
-                  {msg.waktu_diedit ? "diedit " : ""}
-                  {formatJam(msg.created_at)}
-                </span>
-              </div>
             </>
           )}
         </div>
 
-        <div className="flex items-center gap-0.5 mt-0.5 px-1 opacity-0 group-hover:opacity-100 transition-opacity">
-          <button
-            type="button"
-            onClick={() => {
-              setReplyTo(msg);
-              setActiveTab("chat");
-            }}
-            className="btn btn-ghost btn-xs btn-square"
-            title="Balas"
-          >
-            <CornerUpLeft size={12} />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleToggleStar(msg.id_pesan_chat)}
-            className="btn btn-ghost btn-xs btn-square"
-            title="Bintangi"
-          >
-            <Star
-              size={12}
-              className={msg.is_starred ? "fill-warning text-warning" : ""}
-            />
-          </button>
-          {isCustomer && msg.jenis_pesan === "text" && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab("chat");
-                  setEditingMsg(msg);
-                  setEditText(msg.isi_pesan || "");
-                }}
-                className="btn btn-ghost btn-xs btn-square"
-                title="Edit"
-              >
-                <Pencil size={12} />
-              </button>
-              {canDelete && (
+        {!deleted && (
+          <div className="flex items-center gap-0.5 mt-0.5 px-1 opacity-0 group-hover:opacity-100 transition-opacity">
+            <button
+              type="button"
+              onClick={() => {
+                setReplyTo(msg);
+                setActiveTab("chat");
+              }}
+              className="btn btn-ghost btn-xs btn-square"
+              title="Balas"
+            >
+              <CornerUpLeft size={12} />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleStar(msg.id_pesan_chat)}
+              className="btn btn-ghost btn-xs btn-square"
+              title="Bintangi"
+            >
+              <Star
+                size={12}
+                className={msg.is_starred ? "fill-warning text-warning" : ""}
+              />
+            </button>
+            {isCustomer && canModify && (
+              <>
+                {msg.jenis_pesan === "text" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab("chat");
+                      setEditingMsg(msg);
+                      setEditText(msg.isi_pesan || "");
+                    }}
+                    className="btn btn-ghost btn-xs btn-square"
+                    title="Edit (maks 10 menit)"
+                  >
+                    <Pencil size={12} />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleDelete(msg)}
                   className="btn btn-ghost btn-xs btn-square text-error"
-                  title="Hapus"
+                  title="Hapus (maks 10 menit)"
                 >
                   <Trash2 size={12} />
                 </button>
-              )}
-            </>
-          )}
-        </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -1749,7 +1938,6 @@ export default function LiveChatWorkspace({
             </div>
           </header>
 
-          {/* Banner Kondisi Jaringan */}
           {networkState.quality !== "online" && (
             <div
               className={`flex items-center justify-between gap-3 px-4 py-2 text-xs border-b ${
@@ -1856,7 +2044,11 @@ export default function LiveChatWorkspace({
                 {replyTo && (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 text-xs rounded-xl bg-base-100 border border-base-content/10 truncate max-w-xs">
                     <CornerUpLeft size={12} className="text-primary shrink-0" />
-                    <span className="truncate">{replyTo.isi_pesan || "Lampiran"}</span>
+                    <span className="truncate">
+                      {isMessageDeleted(replyTo)
+                        ? getDeletedLabel(replyTo)
+                        : replyTo.isi_pesan || "Lampiran"}
+                    </span>
                     <button type="button" onClick={() => setReplyTo(null)}>
                       <X size={12} />
                     </button>
