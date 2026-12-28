@@ -24,6 +24,35 @@ async function getAuthHeader(isMultipart = false): Promise<Record<string, string
   return headers;
 }
 
+async function parseJsonSafe<T>(response: Response): Promise<LiveChatServiceResponse<T>> {
+  try {
+    const text = await response.text();
+    if (!text) {
+      return response.ok ? { success: true } : { success: false, error: `HTTP ${response.status}` };
+    }
+    const parsed = JSON.parse(text) as LiveChatServiceResponse<T>;
+    if (!response.ok) {
+      return {
+        ...parsed,
+        success: false,
+        error: parsed.message || parsed.error || `HTTP ${response.status}`,
+      };
+    }
+    if (parsed.success === false && !parsed.error) {
+      return {
+        ...parsed,
+        error: parsed.message || "Permintaan gagal diproses.",
+      };
+    }
+    return parsed;
+  } catch {
+    return {
+      success: false,
+      error: response.ok ? "Format respon tidak valid." : `HTTP ${response.status}`,
+    };
+  }
+}
+
 export type JenisPesanChat =
   | "text"
   | "gambar"
@@ -65,6 +94,8 @@ export interface RekomendasiChatItemFinishing {
   id_sku_finishing: string;
   nama_finishing_snapshot: string;
   harga_finishing_snapshot: number;
+  tipe?: "nominal" | "persen" | string;
+  kali_jumlah_pesan?: boolean;
 }
 
 export interface RekomendasiChatItem {
@@ -91,6 +122,7 @@ export interface RekomendasiChat {
   id_pesan_chat: string;
   id_room: string;
   id_staf?: string | null;
+  id_alamat?: string | null;
   status_respon: StatusResponRekomendasi;
   id_penawaran_terkait?: string | null;
   id_pesan_terkait?: string | null;
@@ -180,11 +212,17 @@ export interface KirimPesanPayload {
   files?: File[];
 }
 
+export interface TerimaRekomendasiResult {
+  id_pesan: string;
+  kode_transaksi?: string | null;
+  total_tagihan?: number;
+}
+
 export async function getRoomChat(): Promise<LiveChatServiceResponse<RoomChatInfo>> {
   try {
     const headers = await getAuthHeader();
     if (!headers) {
-      return { error: "Silakan login terlebih dahulu." };
+      return { success: false, error: "Silakan login terlebih dahulu." };
     }
 
     const response = await fetch(`${API_URL}/api/live-chat/room`, {
@@ -193,14 +231,9 @@ export async function getRoomChat(): Promise<LiveChatServiceResponse<RoomChatInf
       cache: "no-store",
     });
 
-    const result = await response.json();
-    if (!response.ok) {
-      return { error: result.message || "Gagal mengambil room live chat." };
-    }
-
-    return result;
+    return await parseJsonSafe<RoomChatInfo>(response);
   } catch {
-    return { error: "Terjadi kesalahan saat mengambil room live chat." };
+    return { success: false, error: "Terjadi kesalahan saat mengambil room live chat." };
   }
 }
 
@@ -208,7 +241,7 @@ export async function markRoomAsRead(): Promise<LiveChatServiceResponse<null>> {
   try {
     const headers = await getAuthHeader();
     if (!headers) {
-      return { error: "Silakan login terlebih dahulu." };
+      return { success: false, error: "Silakan login terlebih dahulu." };
     }
 
     const response = await fetch(`${API_URL}/api/live-chat/room/baca-semua`, {
@@ -217,14 +250,9 @@ export async function markRoomAsRead(): Promise<LiveChatServiceResponse<null>> {
       cache: "no-store",
     });
 
-    const result = await response.json();
-    if (!response.ok) {
-      return { error: result.message || "Gagal menandai pesan sudah dibaca." };
-    }
-
-    return result;
+    return await parseJsonSafe<null>(response);
   } catch {
-    return { error: "Terjadi kesalahan saat menandai pesan dibaca." };
+    return { success: false, error: "Terjadi kesalahan saat menandai pesan dibaca." };
   }
 }
 
@@ -235,7 +263,7 @@ export async function getPesanChat(
   try {
     const headers = await getAuthHeader();
     if (!headers) {
-      return { error: "Silakan login terlebih dahulu." };
+      return { success: false, error: "Silakan login terlebih dahulu." };
     }
 
     const params = new URLSearchParams({
@@ -249,14 +277,9 @@ export async function getPesanChat(
       cache: "no-store",
     });
 
-    const result = await response.json();
-    if (!response.ok) {
-      return { error: result.message || "Gagal mengambil riwayat chat." };
-    }
-
-    return result;
+    return await parseJsonSafe<PaginatedPesanChat>(response);
   } catch {
-    return { error: "Terjadi kesalahan saat mengambil riwayat chat." };
+    return { success: false, error: "Terjadi kesalahan saat mengambil riwayat chat." };
   }
 }
 
@@ -268,7 +291,7 @@ export async function sendPesanChat(
     const headers = await getAuthHeader(hasFiles);
 
     if (!headers) {
-      return { error: "Silakan login terlebih dahulu." };
+      return { success: false, error: "Silakan login terlebih dahulu." };
     }
 
     let body: BodyInit;
@@ -311,14 +334,9 @@ export async function sendPesanChat(
       cache: "no-store",
     });
 
-    const result = await response.json();
-    if (!response.ok) {
-      return { error: result.message || "Gagal mengirim pesan." };
-    }
-
-    return result;
+    return await parseJsonSafe<PesanChat>(response);
   } catch {
-    return { error: "Terjadi kesalahan saat mengirim pesan." };
+    return { success: false, error: "Terjadi kesalahan saat mengirim pesan." };
   }
 }
 
@@ -329,23 +347,21 @@ export async function updatePesanChat(
   try {
     const headers = await getAuthHeader();
     if (!headers) {
-      return { error: "Silakan login terlebih dahulu." };
+      return { success: false, error: "Silakan login terlebih dahulu." };
     }
 
-    const response = await fetch(`${API_URL}/api/live-chat/pesan/${id_pesan_chat}`, {
-      method: "PATCH",
-      headers,
-      body: JSON.stringify({ isi_pesan }),
-    });
+    const response = await fetch(
+      `${API_URL}/api/live-chat/pesan/${encodeURIComponent(id_pesan_chat)}`,
+      {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ isi_pesan }),
+      }
+    );
 
-    const result = await response.json();
-    if (!response.ok) {
-      return { error: result.message || "Gagal mengedit pesan." };
-    }
-
-    return result;
+    return await parseJsonSafe<PesanChat>(response);
   } catch {
-    return { error: "Terjadi kesalahan saat mengedit pesan." };
+    return { success: false, error: "Terjadi kesalahan saat mengedit pesan." };
   }
 }
 
@@ -355,22 +371,20 @@ export async function deletePesanChat(
   try {
     const headers = await getAuthHeader();
     if (!headers) {
-      return { error: "Silakan login terlebih dahulu." };
+      return { success: false, error: "Silakan login terlebih dahulu." };
     }
 
-    const response = await fetch(`${API_URL}/api/live-chat/pesan/${id_pesan_chat}`, {
-      method: "DELETE",
-      headers,
-    });
+    const response = await fetch(
+      `${API_URL}/api/live-chat/pesan/${encodeURIComponent(id_pesan_chat)}`,
+      {
+        method: "DELETE",
+        headers,
+      }
+    );
 
-    const result = await response.json();
-    if (!response.ok) {
-      return { error: result.message || "Gagal menghapus pesan." };
-    }
-
-    return result;
+    return await parseJsonSafe<null>(response);
   } catch {
-    return { error: "Terjadi kesalahan saat menghapus pesan." };
+    return { success: false, error: "Terjadi kesalahan saat menghapus pesan." };
   }
 }
 
@@ -380,22 +394,20 @@ export async function toggleBintangPesan(
   try {
     const headers = await getAuthHeader();
     if (!headers) {
-      return { error: "Silakan login terlebih dahulu." };
+      return { success: false, error: "Silakan login terlebih dahulu." };
     }
 
-    const response = await fetch(`${API_URL}/api/live-chat/pesan/${id_pesan_chat}/bintang`, {
-      method: "POST",
-      headers,
-    });
+    const response = await fetch(
+      `${API_URL}/api/live-chat/pesan/${encodeURIComponent(id_pesan_chat)}/bintang`,
+      {
+        method: "POST",
+        headers,
+      }
+    );
 
-    const result = await response.json();
-    if (!response.ok) {
-      return { error: result.message || "Gagal mengubah status bintang." };
-    }
-
-    return result;
+    return await parseJsonSafe<{ is_starred: boolean }>(response);
   } catch {
-    return { error: "Terjadi kesalahan saat mengubah status bintang." };
+    return { success: false, error: "Terjadi kesalahan saat mengubah status bintang." };
   }
 }
 
@@ -405,7 +417,7 @@ export async function getPesanBintang(): Promise<
   try {
     const headers = await getAuthHeader();
     if (!headers) {
-      return { error: "Silakan login terlebih dahulu." };
+      return { success: false, error: "Silakan login terlebih dahulu." };
     }
 
     const response = await fetch(`${API_URL}/api/live-chat/pesan-bintang`, {
@@ -414,14 +426,9 @@ export async function getPesanBintang(): Promise<
       cache: "no-store",
     });
 
-    const result = await response.json();
-    if (!response.ok) {
-      return { error: result.message || "Gagal mengambil pesan berbintang." };
-    }
-
-    return result;
+    return await parseJsonSafe<{ data: PesanBintangItem[] }>(response);
   } catch {
-    return { error: "Terjadi kesalahan saat mengambil pesan berbintang." };
+    return { success: false, error: "Terjadi kesalahan saat mengambil pesan berbintang." };
   }
 }
 
@@ -431,22 +438,20 @@ export async function tandaiPesanDibaca(
   try {
     const headers = await getAuthHeader();
     if (!headers) {
-      return { error: "Silakan login terlebih dahulu." };
+      return { success: false, error: "Silakan login terlebih dahulu." };
     }
 
-    const response = await fetch(`${API_URL}/api/live-chat/pesan/${id_pesan_chat}/baca`, {
-      method: "PATCH",
-      headers,
-    });
+    const response = await fetch(
+      `${API_URL}/api/live-chat/pesan/${encodeURIComponent(id_pesan_chat)}/baca`,
+      {
+        method: "PATCH",
+        headers,
+      }
+    );
 
-    const result = await response.json();
-    if (!response.ok) {
-      return { error: result.message || "Gagal menandai pesan dibaca." };
-    }
-
-    return result;
+    return await parseJsonSafe<null>(response);
   } catch {
-    return { error: "Terjadi kesalahan saat menandai pesan dibaca." };
+    return { success: false, error: "Terjadi kesalahan saat menandai pesan dibaca." };
   }
 }
 
@@ -456,23 +461,21 @@ export async function getRekomendasiChat(
   try {
     const headers = await getAuthHeader();
     if (!headers) {
-      return { error: "Silakan login terlebih dahulu." };
+      return { success: false, error: "Silakan login terlebih dahulu." };
     }
 
-    const response = await fetch(`${API_URL}/api/live-chat/rekomendasi/${id_rekomendasi}`, {
-      method: "GET",
-      headers,
-      cache: "no-store",
-    });
+    const response = await fetch(
+      `${API_URL}/api/live-chat/rekomendasi/${encodeURIComponent(id_rekomendasi)}`,
+      {
+        method: "GET",
+        headers,
+        cache: "no-store",
+      }
+    );
 
-    const result = await response.json();
-    if (!response.ok) {
-      return { error: result.message || "Gagal mengambil detail rekomendasi." };
-    }
-
-    return result;
+    return await parseJsonSafe<RekomendasiChat>(response);
   } catch {
-    return { error: "Terjadi kesalahan saat mengambil detail rekomendasi." };
+    return { success: false, error: "Terjadi kesalahan saat mengambil detail rekomendasi." };
   }
 }
 
@@ -483,49 +486,45 @@ export async function responRekomendasiChat(
   try {
     const headers = await getAuthHeader();
     if (!headers) {
-      return { error: "Silakan login terlebih dahulu." };
+      return { success: false, error: "Silakan login terlebih dahulu." };
     }
 
-    const response = await fetch(`${API_URL}/api/live-chat/rekomendasi/${id_rekomendasi}/respon`, {
-      method: "PATCH",
-      headers,
-      body: JSON.stringify({ status_respon }),
-    });
+    const response = await fetch(
+      `${API_URL}/api/live-chat/rekomendasi/${encodeURIComponent(id_rekomendasi)}/respon`,
+      {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ status_respon }),
+      }
+    );
 
-    const result = await response.json();
-    if (!response.ok) {
-      return { error: result.message || "Gagal mengirim respon rekomendasi." };
-    }
-
-    return result;
+    return await parseJsonSafe<RekomendasiChat>(response);
   } catch {
-    return { error: "Terjadi kesalahan saat mengirim respon rekomendasi." };
+    return { success: false, error: "Terjadi kesalahan saat mengirim respon rekomendasi." };
   }
 }
 
 export async function terimaRekomendasiJadiPesanan(
   id_rekomendasi: string,
   id_alamat?: string
-): Promise<LiveChatServiceResponse<{ id_pesan: string; kode_transaksi: string }>> {
+): Promise<LiveChatServiceResponse<TerimaRekomendasiResult>> {
   try {
     const headers = await getAuthHeader();
     if (!headers) {
-      return { error: "Silakan login terlebih dahulu." };
+      return { success: false, error: "Silakan login terlebih dahulu." };
     }
 
-    const response = await fetch(`${API_URL}/api/live-chat/rekomendasi/${id_rekomendasi}/pesan`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ id_alamat: id_alamat ?? null }),
-    });
+    const response = await fetch(
+      `${API_URL}/api/live-chat/rekomendasi/${encodeURIComponent(id_rekomendasi)}/pesan`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ id_alamat: id_alamat ?? null }),
+      }
+    );
 
-    const result = await response.json();
-    if (!response.ok) {
-      return { error: result.message || "Gagal membuat pesanan dari rekomendasi." };
-    }
-
-    return result;
+    return await parseJsonSafe<TerimaRekomendasiResult>(response);
   } catch {
-    return { error: "Terjadi kesalahan saat membuat pesanan dari rekomendasi." };
+    return { success: false, error: "Terjadi kesalahan saat membuat pesanan dari rekomendasi." };
   }
 }

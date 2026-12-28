@@ -37,6 +37,7 @@ import {
   PesanBintangItem,
   PesanChat,
   RekomendasiChat,
+  RekomendasiChatItem,
   responRekomendasiChat,
   RoomChatInfo,
   sendPesanChat,
@@ -113,6 +114,70 @@ function formatRupiah(val?: number | null) {
   return `Rp ${Number(val ?? 0).toLocaleString("id-ID")}`;
 }
 
+function parseJsonObject(val: unknown): Record<string, unknown> {
+  if (val && typeof val === "object" && !Array.isArray(val)) {
+    return val as Record<string, unknown>;
+  }
+  if (typeof val === "string" && val.trim() !== "") {
+    try {
+      const parsed = JSON.parse(val);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function hitungItemSubtotalRekomendasi(item: RekomendasiChatItem): number {
+  const qty = Math.max(1, Number(item.jumlah ?? 1));
+  let hargaSatuan = Number(item.harga_satuan_snapshot ?? 0);
+  const attr = parseJsonObject(item.atribut_custom_snapshot);
+
+  if (attr["Jumlah Halaman"] !== undefined) {
+    const hal = Math.max(1, parseInt(String(attr["Jumlah Halaman"]), 10) || 1);
+    const nama = String(item.nama_produk_snapshot || "").toLowerCase();
+    const sisi =
+      nama.includes("2 sisi") || nama.includes("dua sisi") || nama.includes("bolak")
+        ? 2
+        : 1;
+    hargaSatuan += Math.max(0, hal - 1) * sisi * 1500;
+  }
+
+  if (attr["Luas Dihargai (m2)"] !== undefined) {
+    const luas = Math.max(1, parseFloat(String(attr["Luas Dihargai (m2)"])) || 1);
+    hargaSatuan *= luas;
+  }
+
+  const totalFinishing = (item.finishing ?? []).reduce((acc, f) => {
+    const val = Number(f.harga_finishing_snapshot ?? 0);
+    const biaya = f.tipe === "persen" ? hargaSatuan * (val / 100) : val;
+    return acc + (f.kali_jumlah_pesan ? biaya * qty : biaya);
+  }, 0);
+
+  const sla = Number(item.harga_pengerjaan_snapshot ?? 0);
+  return hargaSatuan * qty + totalFinishing + sla;
+}
+
+function hitungRingkasanRekomendasi(rek: RekomendasiChat) {
+  const items = rek.items ?? [];
+  const totalProduk = items.reduce(
+    (sum, item) => sum + hitungItemSubtotalRekomendasi(item),
+    0
+  );
+  const totalSla = items.reduce(
+    (sum, item) => sum + Number(item.harga_pengerjaan_snapshot ?? 0),
+    0
+  );
+  const ongkir = Number(rek.harga_ongkir ?? 0);
+  const diskonVoucher = Number(rek.diskon_voucher_nominal ?? 0);
+  const grandTotal = Math.max(0, totalProduk + ongkir - diskonVoucher);
+
+  return { totalProduk, totalSla, ongkir, diskonVoucher, grandTotal };
+}
+
 function formatJam(iso?: string | null) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -155,22 +220,6 @@ function canCustomerModifyMessage(msg: PesanChat, nowMs: number = Date.now()): b
   const createdMs = new Date(msg.created_at).getTime();
   if (Number.isNaN(createdMs)) return false;
   return nowMs - createdMs <= EDIT_DELETE_WINDOW_MS;
-}
-
-function hitungEstimasiRekomendasi(rek: RekomendasiChat) {
-  let subtotalProduk = 0;
-  for (const item of rek.items ?? []) {
-    const finPerUnit = (item.finishing ?? []).reduce(
-      (acc, f) => acc + Number(f.harga_finishing_snapshot ?? 0),
-      0
-    );
-    subtotalProduk +=
-      (Number(item.harga_satuan_snapshot ?? 0) + finPerUnit) * Number(item.jumlah ?? 1) +
-      Number(item.harga_pengerjaan_snapshot ?? 0);
-  }
-  const ongkir = Number(rek.harga_ongkir ?? 0);
-  const diskon = Number(rek.diskon_voucher_nominal ?? 0);
-  return Math.max(0, subtotalProduk + ongkir - diskon);
 }
 
 function isAuthErrorMessage(msg?: string) {
@@ -1328,13 +1377,16 @@ export default function LiveChatWorkspace({
       return;
     }
 
-    setMessages((prev) =>
-      prev.map((m) =>
+    void invalidateLiveChatCache(roomKey);
+    setMessages((prev) => {
+      const next: PesanChat[] = prev.map((m) =>
         m.rekomendasi?.id_rekomendasi === idRekomendasi
           ? { ...m, rekomendasi: { ...m.rekomendasi, status_respon: status } }
           : m
-      )
-    );
+      );
+      saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
+      return next;
+    });
     setPopup({
       isOpen: true,
       title: "Rekomendasi",
@@ -1368,21 +1420,22 @@ export default function LiveChatWorkspace({
       return;
     }
 
-    const kode = res.data.kode_transaksi;
-    setMessages((prev) =>
-      prev.map((m) =>
-        m.rekomendasi?.id_rekomendasi === idRekomendasi
-          ? {
-              ...m,
-              rekomendasi: {
-                ...m.rekomendasi,
-                status_respon: "disetujui",
-                id_pesan_terkait: res.data!.id_pesan,
-              },
-            }
-          : m
-      )
-    );
+    const kode = res.data.kode_transaksi || res.data.id_pesan;
+    const idPesanBaru = res.data.id_pesan;
+    void invalidateLiveChatCache(roomKey);
+    setMessages((prev) => {
+      const next: PesanChat[] = prev.map((m) => {
+        if (m.rekomendasi?.id_rekomendasi !== idRekomendasi) return m;
+        const updatedRek: RekomendasiChat = {
+          ...m.rekomendasi,
+          status_respon: "disetujui",
+          id_pesan_terkait: idPesanBaru,
+        };
+        return { ...m, rekomendasi: updatedRek };
+      });
+      saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
+      return next;
+    });
     setPopup({
       isOpen: true,
       title: "Pesanan Dibuat",
@@ -1421,7 +1474,7 @@ export default function LiveChatWorkspace({
         className={`group flex flex-col ${isCustomer ? "items-end" : "items-start"}`}
       >
         <div
-          className={`relative w-fit max-w-[86%] md:max-w-[66%] px-3.5 py-2 rounded-xl shadow-xs transition-shadow ${
+          className={`relative w-fit max-w-[92%] md:max-w-[74%] px-3.5 py-2 rounded-xl shadow-xs transition-shadow ${
             isCustomer
               ? deleted
                 ? "bg-primary/75 text-primary-content/90 rounded-tr-xs"
@@ -1575,14 +1628,19 @@ export default function LiveChatWorkspace({
                     </a>
                   )}
 
-                  {msg.jenis_pesan === "rekomendasi_produk" && msg.rekomendasi && (
-                    <div className="p-3.5 mt-1 mb-1.5 space-y-2.5 border bg-base-100 text-base-content rounded-xl border-base-content/10 min-w-62.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-primary">
-                          <Package size={13} /> Rekomendasi Produk
-                        </span>
+                  {msg.rekomendasi && (
+                    <div className="p-3.5 mt-1 mb-2 space-y-3 border bg-base-100 text-base-content rounded-2xl border-base-content/15 w-full min-w-72 max-w-md shadow-xs">
+                      <div className="flex items-start justify-between gap-2 pb-2 border-b border-base-content/10">
+                        <div>
+                          <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-primary">
+                            <Package size={13} /> Rekomendasi Produk
+                          </span>
+                          <p className="font-mono text-[10px] opacity-60">
+                            {msg.rekomendasi.id_rekomendasi}
+                          </p>
+                        </div>
                         <span
-                          className={`badge badge-xs font-bold uppercase ${
+                          className={`badge badge-xs font-bold uppercase shrink-0 ${
                             msg.rekomendasi.status_respon === "disetujui"
                               ? "badge-success text-white"
                               : msg.rekomendasi.status_respon === "ditolak"
@@ -1594,39 +1652,177 @@ export default function LiveChatWorkspace({
                         </span>
                       </div>
 
-                      <div className="space-y-1.5">
-                        {(msg.rekomendasi.items ?? []).map((item) => (
-                          <div
-                            key={item.id}
-                            className="p-2.5 border bg-base-200/60 rounded-lg border-base-content/10"
-                          >
-                            <div className="flex items-start justify-between gap-2 text-xs font-bold">
-                              <span>{item.nama_produk_snapshot}</span>
-                              <span className="text-primary shrink-0">{item.jumlah}x</span>
-                            </div>
-                            <div className="flex items-center justify-between mt-0.5 text-[11px] opacity-70">
-                              <span>{item.estimasi_pengerjaan_snapshot || "Reguler"}</span>
-                              <span>{formatRupiah(item.harga_satuan_snapshot)}</span>
-                            </div>
-                            {(item.finishing ?? []).length > 0 && (
-                              <div className="flex flex-wrap gap-1 mt-1.5">
-                                {item.finishing!.map((f) => (
-                                  <span key={f.id} className="badge badge-ghost badge-xs">
-                                    +{f.nama_finishing_snapshot}
-                                  </span>
-                                ))}
+                      <div className="space-y-2">
+                        {(msg.rekomendasi.items ?? []).map((item) => {
+                          const attr = parseJsonObject(item.atribut_custom_snapshot);
+                          const attrEntries = Object.entries(attr);
+                          const subtotalItem = hitungItemSubtotalRekomendasi(item);
+                          const adaDiskon = Number(item.total_diskon_snapshot ?? 0) > 0;
+
+                          return (
+                            <div
+                              key={item.id}
+                              className="p-2.5 space-y-1.5 border bg-base-200/50 rounded-xl border-base-content/10"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-xs font-black leading-snug">
+                                    {item.nama_produk_snapshot}
+                                  </p>
+                                  <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                    {adaDiskon && (
+                                      <span className="font-mono text-[10px] line-through text-error/75">
+                                        {formatRupiah(item.harga_dasar_awal_snapshot)}
+                                      </span>
+                                    )}
+                                    <span className="font-mono text-[11px] font-bold text-primary">
+                                      {formatRupiah(item.harga_satuan_snapshot)} / pcs
+                                    </span>
+                                  </div>
+                                </div>
+                                <span className="px-2 py-0.5 text-[10px] font-black uppercase rounded-md bg-base-100 border border-base-content/15 shrink-0">
+                                  {item.jumlah} PCS
+                                </span>
                               </div>
-                            )}
-                          </div>
-                        ))}
+
+                              {(item.estimasi_pengerjaan_snapshot ||
+                                Number(item.harga_pengerjaan_snapshot ?? 0) > 0) && (
+                                <div className="flex flex-wrap gap-1">
+                                  <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-bold rounded-md bg-warning/20 text-base-content">
+                                    {item.estimasi_pengerjaan_snapshot || "Reguler"}
+                                    {Number(item.harga_pengerjaan_snapshot ?? 0) > 0 && (
+                                      <>
+                                        {" "}
+                                        (+{" "}
+                                        {formatRupiah(item.harga_pengerjaan_snapshot)})
+                                      </>
+                                    )}
+                                  </span>
+                                </div>
+                              )}
+
+                              {attrEntries.length > 0 && (
+                                <div className="space-y-0.5 text-[10px] text-base-content/80">
+                                  {attrEntries.map(([k, v]) => (
+                                    <div key={k} className="flex justify-between gap-2">
+                                      <span className="opacity-70">{k}</span>
+                                      <span className="font-bold text-right">
+                                        {String(v)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {(item.finishing ?? []).length > 0 && (
+                                <div className="space-y-0.5 pt-1 border-t border-base-content/10 text-[10px]">
+                                  {item.finishing!.map((f) => (
+                                    <div
+                                      key={f.id}
+                                      className="flex items-center justify-between gap-2 font-semibold uppercase opacity-80"
+                                    >
+                                      <span className="truncate">
+                                        +{f.nama_finishing_snapshot}
+                                      </span>
+                                      <span className="font-mono shrink-0">
+                                        {f.tipe === "persen"
+                                          ? `${f.harga_finishing_snapshot}%`
+                                          : formatRupiah(f.harga_finishing_snapshot)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {item.catatan && (
+                                <p className="text-[10px] italic opacity-75 border-l-2 border-primary/40 pl-2">
+                                  &ldquo;{item.catatan}&rdquo;
+                                </p>
+                              )}
+
+                              <div className="flex items-end justify-between pt-1.5 border-t border-base-content/10">
+                                <span className="text-[9px] uppercase tracking-wider opacity-55">
+                                  *Termasuk biaya jasa
+                                </span>
+                                <span className="font-mono text-xs font-black text-primary">
+                                  {formatRupiah(subtotalItem)}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
 
-                      <div className="flex items-center justify-between pt-1.5 text-xs font-black border-t border-base-content/10">
-                        <span className="uppercase opacity-60">Total</span>
-                        <span className="text-sm text-primary">
-                          {formatRupiah(hitungEstimasiRekomendasi(msg.rekomendasi))}
-                        </span>
+                      <div className="p-2.5 space-y-1 border rounded-xl bg-base-200/30 border-base-content/10 text-[11px]">
+                        <div className="flex justify-between gap-2">
+                          <span className="text-[10px] font-bold uppercase opacity-60">
+                            Pengiriman
+                          </span>
+                          <span className="font-bold text-right uppercase">
+                            {msg.rekomendasi.ekspedisi_nama || "Ambil di Toko"}
+                            {msg.rekomendasi.ekspedisi_layanan && (
+                              <> - {msg.rekomendasi.ekspedisi_layanan}</>
+                            )}
+                          </span>
+                        </div>
+                        {msg.rekomendasi.kode_voucher && (
+                          <div className="flex justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase opacity-60">
+                              Voucher
+                            </span>
+                            <span className="font-mono font-bold text-success">
+                              {msg.rekomendasi.kode_voucher}
+                            </span>
+                          </div>
+                        )}
+                        {msg.rekomendasi.catatan_rekomendasi && (
+                          <p className="pt-1 text-[11px] opacity-80 whitespace-pre-line">
+                            {msg.rekomendasi.catatan_rekomendasi}
+                          </p>
+                        )}
                       </div>
+
+                      {(() => {
+                        const ringkasan = hitungRingkasanRekomendasi(msg.rekomendasi!);
+                        return (
+                          <div className="p-2.5 space-y-1 border rounded-xl bg-base-200/40 border-base-content/10 text-[11px]">
+                            <div className="flex justify-between">
+                              <span className="opacity-70">Total Produk</span>
+                              <span className="font-mono font-bold">
+                                {formatRupiah(ringkasan.totalProduk)}
+                              </span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="opacity-70">Biaya Pengerjaan</span>
+                              <span className="font-mono font-bold text-primary">
+                                + {formatRupiah(ringkasan.totalSla)}
+                              </span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="opacity-70">Ongkos Kirim</span>
+                              <span className="font-mono font-bold text-primary">
+                                + {formatRupiah(ringkasan.ongkir)}
+                              </span>
+                            </div>
+                            {ringkasan.diskonVoucher > 0 && (
+                              <div className="flex justify-between">
+                                <span className="opacity-70">Diskon Voucher</span>
+                                <span className="font-mono font-bold text-error">
+                                  - {formatRupiah(ringkasan.diskonVoucher)}
+                                </span>
+                              </div>
+                            )}
+                            <div className="flex items-baseline justify-between pt-1.5 mt-1 border-t border-dashed border-base-content/20">
+                              <span className="text-[10px] font-black uppercase tracking-wider opacity-70">
+                                Total Tagihan
+                              </span>
+                              <span className="font-mono text-sm font-black text-primary">
+                                {formatRupiah(ringkasan.grandTotal)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       <div className="flex flex-wrap gap-2">
                         {msg.rekomendasi.id_pesan_terkait ? (
