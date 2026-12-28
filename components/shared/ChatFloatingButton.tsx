@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import Link from "next/link";
+// import Link from "next/link";
 import { MessageCircle, X, Phone, Mail } from "lucide-react";
 
 export default function ChatFloatingButton() {
@@ -68,7 +68,7 @@ export default function ChatFloatingButton() {
               Pilih layanan bantuan untuk terhubung dengan tim kami.
             </p>
 
-            <Link
+            {/* <Link
               href="/live-chat"
               onClick={() => setIsOpen(false)}
               className="flex items-center gap-3.5 p-3.5 rounded-xl border border-base-300 hover:border-primary hover:bg-primary/5 transition"
@@ -80,7 +80,7 @@ export default function ChatFloatingButton() {
                 <div className="font-bold text-sm">Live Chat</div>
                 <div className="text-xs opacity-65">Konsultasi, rekomendasi & pesanan</div>
               </div>
-            </Link>
+            </Link> */}
 
             <a
               href="https://wa.me/6281213139490?text=Halo%20BikinCetak%2C%20saya%20ingin%20bertanya%20terkait%20layanan%20cetak."
