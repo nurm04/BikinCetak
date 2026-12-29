@@ -89,6 +89,16 @@ type ExtendedPesanChat = PesanChat & {
   is_deleted?: boolean;
 };
 
+interface RealtimePesanBaruPayload {
+  id_room?: string;
+  pesan?: PesanChat;
+}
+
+interface RealtimePesanDibacaPayload {
+  id_room?: string;
+  waktu_dibaca?: string;
+}
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 const PAGE_SIZE = 50;
 const EDIT_DELETE_WINDOW_MS = 10 * 60 * 1000;
@@ -368,6 +378,15 @@ export default function LiveChatWorkspace({
   const [hasMore, setHasMore] = useState<boolean>(initialHasMore);
   const [loadingOlder, setLoadingOlder] = useState<boolean>(false);
 
+  const messagesRef = useRef<PesanChat[]>(initialMessages);
+  const metaRef = useRef({
+    roomKey: "room_default",
+    roomId: initialRoom?.id_room ?? null,
+    loadedPages: [initialPage || 1],
+    maxLoadedPage: initialPage || 1,
+    hasMore: initialHasMore,
+  });
+
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const [networkState, setNetworkState] = useState(DEFAULT_NETWORK_STATE);
@@ -404,6 +423,20 @@ export default function LiveChatWorkspace({
   });
 
   const isOffline = networkState.quality === "offline";
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  useEffect(() => {
+    metaRef.current = {
+      roomKey,
+      roomId: room?.id_room ?? null,
+      loadedPages,
+      maxLoadedPage,
+      hasMore,
+    };
+  }, [hasMore, loadedPages, maxLoadedPage, room?.id_room, roomKey]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -454,23 +487,60 @@ export default function LiveChatWorkspace({
       unreadStaffMsgs.forEach((m) => markedReadIdsRef.current.add(m.id_pesan_chat));
 
       const nowIso = new Date().toISOString();
-      setMessages((prev) => {
-        const next = prev.map((m) =>
-          m.tipe_pengirim === "staf" && !m.waktu_dibaca
-            ? { ...m, waktu_dibaca: nowIso }
-            : m
-        );
-        saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
-        return next;
-      });
+      const updated = list.map((m) =>
+        m.tipe_pengirim === "staf" && !m.waktu_dibaca ? { ...m, waktu_dibaca: nowIso } : m
+      );
+      messagesRef.current = updated;
+      setMessages(updated);
+
+      const meta = metaRef.current;
+      saveSessionStore(
+        meta.roomKey,
+        updated,
+        meta.loadedPages,
+        meta.maxLoadedPage,
+        meta.hasMore
+      );
 
       const res = await tandaiPesanDibaca(latest.id_pesan_chat);
       if (!res.error) {
         void markRoomAsRead();
-        void invalidateLiveChatCache(roomKey);
+        void invalidateLiveChatCache(metaRef.current.roomKey);
       }
     },
-    [hasMore, loadedPages, maxLoadedPage, roomKey, saveSessionStore]
+    [saveSessionStore]
+  );
+
+  const applyMergedMessages = useCallback(
+    (
+      incoming: PesanChat[],
+      options?: {
+        nextRoomKey?: string;
+        nextPages?: number[];
+        nextMaxPage?: number;
+        nextHasMore?: boolean;
+        syncReceipts?: boolean;
+      }
+    ) => {
+      const merged = mergeMessagesChrono(messagesRef.current, incoming);
+      messagesRef.current = merged;
+      setMessages(merged);
+
+      const meta = metaRef.current;
+      const key = options?.nextRoomKey || meta.roomKey;
+      const pages = options?.nextPages ?? meta.loadedPages;
+      const maxPage = options?.nextMaxPage ?? meta.maxLoadedPage;
+      const hasMoreVal = options?.nextHasMore ?? meta.hasMore;
+
+      saveSessionStore(key, merged, pages, maxPage, hasMoreVal);
+
+      if (options?.syncReceipts) {
+        window.setTimeout(() => {
+          void syncReadReceiptsForIncoming(merged);
+        }, 0);
+      }
+    },
+    [saveSessionStore, syncReadReceiptsForIncoming]
   );
 
   const syncLatestMessages = useCallback(
@@ -478,34 +548,164 @@ export default function LiveChatWorkspace({
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
       setSyncingNetwork(true);
       try {
+        const currentKey = metaRef.current.roomKey;
         const fresh = await getLiveChatPageCached({
           page: 1,
           forceRefresh: options?.forceRefresh ?? false,
-          roomKeyHint: roomKey !== "room_default" ? roomKey : undefined,
+          roomKeyHint: currentKey !== "room_default" ? currentKey : undefined,
           includeRoom: options?.includeRoom ?? false,
         });
         if (fresh.roomKey) setRoomKey(fresh.roomKey);
-        if (fresh.room) setRoom(fresh.room);
+        if (fresh.room) {
+          setRoom(fresh.room);
+          metaRef.current.roomId = fresh.room.id_room ?? null;
+        }
         if (!fresh.error && fresh.messages.length > 0) {
-          setMessages((prev) => {
-            const merged = mergeMessagesChrono(prev, fresh.messages);
-            saveSessionStore(
-              fresh.roomKey,
-              merged,
-              loadedPages,
-              maxLoadedPage,
-              hasMore
-            );
-            void syncReadReceiptsForIncoming(merged);
-            return merged;
+          applyMergedMessages(fresh.messages, {
+            nextRoomKey: fresh.roomKey || metaRef.current.roomKey,
+            syncReceipts: true,
           });
         }
       } finally {
         setSyncingNetwork(false);
       }
     },
-    [hasMore, loadedPages, maxLoadedPage, roomKey, saveSessionStore, syncReadReceiptsForIncoming]
+    [applyMergedMessages]
   );
+
+  const scrollMessagesToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    requestAnimationFrame(() => {
+      el.scrollTo({ top: el.scrollHeight, behavior });
+    });
+  }, []);
+
+  // Realtime WebSocket (Laravel Echo + Reverb/Pusher)
+  useEffect(() => {
+    const appKey = process.env.NEXT_PUBLIC_REVERB_APP_KEY;
+    if (typeof window === "undefined") return;
+
+    if (!appKey) {
+      console.warn("[LiveChat WS] NEXT_PUBLIC_REVERB_APP_KEY belum di-set, pakai polling.");
+      return;
+    }
+
+    let cancelled = false;
+    let cleanup: (() => void) | undefined;
+
+    const initRealtime = async () => {
+      try {
+        const [{ default: Echo }, PusherModule] = await Promise.all([
+          import("laravel-echo"),
+          import("pusher-js"),
+        ]);
+
+        if (cancelled) return;
+
+        const PusherCtor =
+          (PusherModule as unknown as { default?: typeof PusherModule.default })
+            .default ?? PusherModule;
+        (window as unknown as { Pusher: unknown }).Pusher = PusherCtor;
+
+        const scheme =
+          process.env.NEXT_PUBLIC_REVERB_SCHEME ||
+          (window.location.protocol === "https:" ? "https" : "http");
+        const wsHost = process.env.NEXT_PUBLIC_REVERB_HOST || window.location.hostname;
+        const wsPort = Number(
+          process.env.NEXT_PUBLIC_REVERB_PORT || (scheme === "https" ? 443 : 8080)
+        );
+
+        const pusherClient = new (PusherCtor as unknown as new (
+          key: string,
+          opts: Record<string, unknown>
+        ) => {
+          connection: {
+            bind: (event: string, cb: (payload: unknown) => void) => void;
+          };
+          disconnect: () => void;
+        })(appKey, {
+          wsHost,
+          wsPort,
+          wssPort: wsPort,
+          forceTLS: scheme === "https",
+          enabledTransports: ["ws", "wss"],
+          disableStats: true,
+          cluster: process.env.NEXT_PUBLIC_PUSHER_APP_CLUSTER || "mt1",
+        });
+
+        pusherClient.connection.bind("state_change", (states: unknown) => {
+          console.debug("[LiveChat WS] state:", states);
+        });
+
+        const echo = new Echo({
+          broadcaster: "reverb",
+          key: appKey,
+          client: pusherClient,
+        });
+
+        const channel = echo.channel("live-chat-channel");
+
+        const onPesanBaru = (e: RealtimePesanBaruPayload) => {
+          const incoming = e?.pesan;
+          const incomingRoom = e?.id_room ?? incoming?.id_room;
+          const activeRoomId = metaRef.current.roomId;
+
+          if (!incoming) return;
+          if (activeRoomId && incomingRoom && String(incomingRoom) !== String(activeRoomId)) {
+            return;
+          }
+
+          applyMergedMessages([incoming], { syncReceipts: true });
+          scrollMessagesToBottom("smooth");
+        };
+
+        const onPesanDibaca = (e: RealtimePesanDibacaPayload) => {
+          const incomingRoom = e?.id_room;
+          const activeRoomId = metaRef.current.roomId;
+          if (activeRoomId && incomingRoom && String(incomingRoom) !== String(activeRoomId)) {
+            return;
+          }
+
+          const readAt = e?.waktu_dibaca || new Date().toISOString();
+          const next = messagesRef.current.map((m) =>
+            m.tipe_pengirim === "customer" && !m.waktu_dibaca
+              ? { ...m, waktu_dibaca: readAt }
+              : m
+          );
+          messagesRef.current = next;
+          setMessages(next);
+          const meta = metaRef.current;
+          saveSessionStore(
+            meta.roomKey,
+            next,
+            meta.loadedPages,
+            meta.maxLoadedPage,
+            meta.hasMore
+          );
+        };
+
+        channel.listen(".pesan.baru", onPesanBaru);
+        channel.listen(".pesan.dibaca", onPesanDibaca);
+
+        cleanup = () => {
+          channel.stopListening(".pesan.baru", onPesanBaru);
+          channel.stopListening(".pesan.dibaca", onPesanDibaca);
+          echo.leave("live-chat-channel");
+          echo.disconnect();
+        };
+      } catch (err) {
+        console.error("[LiveChat WS] gagal init:", err);
+      }
+    };
+
+    void initRealtime();
+
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+  }, [applyMergedMessages, saveSessionStore, scrollMessagesToBottom]);
 
   useEffect(() => {
     const navWithConn = navigator as Navigator & {
@@ -546,6 +746,9 @@ export default function LiveChatWorkspace({
 
     const boot = async () => {
       let restoredKey = "";
+      let restoredMessages: PesanChat[] = [];
+      let restoredHasMore = initialHasMore;
+
       try {
         const lastKey = sessionStorage.getItem(SESSION_ACTIVE_KEY);
         if (lastKey) {
@@ -554,11 +757,14 @@ export default function LiveChatWorkspace({
             const parsed = JSON.parse(raw) as SessionChatStore;
             if (Array.isArray(parsed.messages) && parsed.messages.length > 0) {
               restoredKey = parsed.roomKey;
+              restoredMessages = parsed.messages;
+              restoredHasMore = Boolean(parsed.hasMore);
               setRoomKey(parsed.roomKey);
+              messagesRef.current = parsed.messages;
               setMessages(parsed.messages);
               setLoadedPages(parsed.loadedPages ?? [1]);
               setMaxLoadedPage(parsed.maxLoadedPage ?? 1);
-              setHasMore(Boolean(parsed.hasMore));
+              setHasMore(restoredHasMore);
             }
           }
         }
@@ -579,31 +785,36 @@ export default function LiveChatWorkspace({
 
       if (cancelled) return;
       setRoomKey(fresh.roomKey);
-      if (fresh.room) setRoom(fresh.room);
+      if (fresh.room) {
+        setRoom(fresh.room);
+        metaRef.current.roomId = fresh.room.id_room ?? null;
+      }
 
       if (!fresh.error) {
-        setMessages((prev) => {
-          const base = prev.length > 0 ? prev : initialMessages;
-          const merged = mergeMessagesChrono(base, fresh.messages);
-          const nextPages = Array.from(new Set([...loadedPages, 1])).sort((a, b) => a - b);
-          const nextHasMore = prev.length > 0 ? hasMore : fresh.hasMore;
-          saveSessionStore(
-            fresh.roomKey,
-            merged,
-            nextPages,
-            Math.max(maxLoadedPage, 1),
-            nextHasMore
-          );
+        const base = restoredMessages.length > 0 ? restoredMessages : initialMessages;
+        const merged = mergeMessagesChrono(base, fresh.messages);
+        const meta = metaRef.current;
+        const nextPages = Array.from(new Set([...meta.loadedPages, 1])).sort(
+          (a, b) => a - b
+        );
+        const nextMax = Math.max(meta.maxLoadedPage, 1);
+        const nextHasMore = restoredMessages.length > 0 ? restoredHasMore : fresh.hasMore;
+
+        messagesRef.current = merged;
+        setMessages(merged);
+        setLoadedPages(nextPages);
+        setMaxLoadedPage(nextMax);
+        setHasMore(nextHasMore);
+
+        saveSessionStore(fresh.roomKey, merged, nextPages, nextMax, nextHasMore);
+
+        window.setTimeout(() => {
           void syncReadReceiptsForIncoming(merged);
-          return merged;
-        });
-        if (initialMessages.length === 0 && messages.length === 0) {
-          setHasMore(fresh.hasMore);
-        }
+        }, 0);
       }
     };
 
-    boot();
+    void boot();
 
     const handlePageHide = () => {
       if (isLeavingPageRef.current) {
@@ -645,14 +856,6 @@ export default function LiveChatWorkspace({
       }
     };
   }, [filePreviewUrls]);
-
-  const scrollMessagesToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
-    const el = messagesContainerRef.current;
-    if (!el) return;
-    requestAnimationFrame(() => {
-      el.scrollTo({ top: el.scrollHeight, behavior });
-    });
-  }, []);
 
   useEffect(() => {
     const vv = window.visualViewport;
@@ -749,10 +952,11 @@ export default function LiveChatWorkspace({
     const nextPages = Array.from(new Set([...loadedPages, nextPage])).sort((a, b) => a - b);
     const nextMax = Math.max(maxLoadedPage, nextPage);
 
-    setMessages((prev) => {
-      const merged = mergeMessagesChrono(prev, res.messages);
-      saveSessionStore(res.roomKey, merged, nextPages, nextMax, res.hasMore);
-      return merged;
+    applyMergedMessages(res.messages, {
+      nextRoomKey: res.roomKey,
+      nextPages,
+      nextMaxPage: nextMax,
+      nextHasMore: res.hasMore,
     });
     setRoomKey(res.roomKey);
     setLoadedPages(nextPages);
@@ -769,7 +973,7 @@ export default function LiveChatWorkspace({
     setLoadingOlder(false);
     isFetchingOlderRef.current = false;
     return true;
-  }, [hasMore, loadedPages, maxLoadedPage, roomKey, saveSessionStore]);
+  }, [applyMergedMessages, hasMore, loadedPages, maxLoadedPage, roomKey]);
 
   const handleMessagesScroll = useCallback(() => {
     if (activeTab !== "chat" || !hasMore || isFetchingOlderRef.current) return;
@@ -1144,12 +1348,7 @@ export default function LiveChatWorkspace({
     }
 
     void invalidateLiveChatCache(roomKey);
-
-    setMessages((prev) => {
-      const merged = mergeMessagesChrono(prev, [res.data!]);
-      saveSessionStore(roomKey, merged, loadedPages, maxLoadedPage, hasMore);
-      return merged;
-    });
+    applyMergedMessages([res.data]);
     setText("");
     setReplyTo(null);
     setSelectedFiles([]);
@@ -1200,11 +1399,7 @@ export default function LiveChatWorkspace({
           return;
         }
         void invalidateLiveChatCache(roomKey);
-        setMessages((prev) => {
-          const merged = mergeMessagesChrono(prev, [res.data!]);
-          saveSessionStore(roomKey, merged, loadedPages, maxLoadedPage, hasMore);
-          return merged;
-        });
+        applyMergedMessages([res.data]);
         scrollMessagesToBottom("smooth");
       },
       () => {
@@ -1254,15 +1449,14 @@ export default function LiveChatWorkspace({
     }
 
     void invalidateLiveChatCache(roomKey);
-    setMessages((prev) => {
-      const next = prev.map((m) =>
-        m.id_pesan_chat === idPesanChat
-          ? { ...m, isi_pesan: res.data!.isi_pesan, waktu_diedit: res.data!.waktu_diedit }
-          : m
-      );
-      saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
-      return next;
-    });
+    const next = messagesRef.current.map((m) =>
+      m.id_pesan_chat === idPesanChat
+        ? { ...m, isi_pesan: res.data!.isi_pesan, waktu_diedit: res.data!.waktu_diedit }
+        : m
+    );
+    messagesRef.current = next;
+    setMessages(next);
+    saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
     setEditingMsg(null);
     setEditText("");
     setPopup({
@@ -1298,23 +1492,23 @@ export default function LiveChatWorkspace({
 
     const deletedAt = new Date().toISOString();
     void invalidateLiveChatCache(roomKey);
-    setMessages((prev) => {
-      const next = prev.map((m) =>
-        m.id_pesan_chat === idPesanChat
-          ? ({
-              ...m,
-              isi_pesan: null,
-              lampiran: [],
-              rekomendasi: null,
-              deleted_at: deletedAt,
-              dihapus_pada: deletedAt,
-              is_deleted: true,
-            } as ExtendedPesanChat)
-          : m
-      );
-      saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
-      return next;
-    });
+    const next = messagesRef.current.map((m) =>
+      m.id_pesan_chat === idPesanChat
+        ? ({
+            ...m,
+            isi_pesan: null,
+            lampiran: [],
+            rekomendasi: null,
+            deleted_at: deletedAt,
+            dihapus_pada: deletedAt,
+            is_deleted: true,
+          } as ExtendedPesanChat)
+        : m
+    );
+    messagesRef.current = next;
+    setMessages(next);
+    saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
+
     setStarredList((prev) =>
       prev.map((row) => {
         const rowId = row.pesan?.id_pesan_chat || row.id_pesan_chat;
@@ -1347,13 +1541,12 @@ export default function LiveChatWorkspace({
       return;
     }
     const starred = Boolean(res.data?.is_starred);
-    setMessages((prev) => {
-      const next = prev.map((m) =>
-        m.id_pesan_chat === idPesanChat ? { ...m, is_starred: starred } : m
-      );
-      saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
-      return next;
-    });
+    const next = messagesRef.current.map((m) =>
+      m.id_pesan_chat === idPesanChat ? { ...m, is_starred: starred } : m
+    );
+    messagesRef.current = next;
+    setMessages(next);
+    saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
     if (activeTab === "bintang") {
       await handleOpenStarredTab();
     }
@@ -1378,15 +1571,14 @@ export default function LiveChatWorkspace({
     }
 
     void invalidateLiveChatCache(roomKey);
-    setMessages((prev) => {
-      const next: PesanChat[] = prev.map((m) =>
-        m.rekomendasi?.id_rekomendasi === idRekomendasi
-          ? { ...m, rekomendasi: { ...m.rekomendasi, status_respon: status } }
-          : m
-      );
-      saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
-      return next;
-    });
+    const next: PesanChat[] = messagesRef.current.map((m) =>
+      m.rekomendasi?.id_rekomendasi === idRekomendasi
+        ? { ...m, rekomendasi: { ...m.rekomendasi, status_respon: status } }
+        : m
+    );
+    messagesRef.current = next;
+    setMessages(next);
+    saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
     setPopup({
       isOpen: true,
       title: "Rekomendasi",
@@ -1423,19 +1615,18 @@ export default function LiveChatWorkspace({
     const kode = res.data.kode_transaksi || res.data.id_pesan;
     const idPesanBaru = res.data.id_pesan;
     void invalidateLiveChatCache(roomKey);
-    setMessages((prev) => {
-      const next: PesanChat[] = prev.map((m) => {
-        if (m.rekomendasi?.id_rekomendasi !== idRekomendasi) return m;
-        const updatedRek: RekomendasiChat = {
-          ...m.rekomendasi,
-          status_respon: "disetujui",
-          id_pesan_terkait: idPesanBaru,
-        };
-        return { ...m, rekomendasi: updatedRek };
-      });
-      saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
-      return next;
+    const next: PesanChat[] = messagesRef.current.map((m) => {
+      if (m.rekomendasi?.id_rekomendasi !== idRekomendasi) return m;
+      const updatedRek: RekomendasiChat = {
+        ...m.rekomendasi,
+        status_respon: "disetujui",
+        id_pesan_terkait: idPesanBaru,
+      };
+      return { ...m, rekomendasi: updatedRek };
     });
+    messagesRef.current = next;
+    setMessages(next);
+    saveSessionStore(roomKey, next, loadedPages, maxLoadedPage, hasMore);
     setPopup({
       isOpen: true,
       title: "Pesanan Dibuat",

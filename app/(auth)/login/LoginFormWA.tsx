@@ -353,7 +353,7 @@ export default function LoginFormWA() {
             name="no_hp"
             type="tel"
             defaultValue={noHp}
-            placeholder="085785061834"
+            placeholder="0812..."
             icon={<Phone size={18} />}
             required
           />
