@@ -37,7 +37,7 @@ const Navbar = ({ items = [] }: NavbarProps) => {
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const pathname = usePathname();
-  const router = useRouter();  
+  const router = useRouter();
 
   const handleLogout = useCallback(async () => {
     await logoutAction();
@@ -58,9 +58,8 @@ const Navbar = ({ items = [] }: NavbarProps) => {
         setPengaturan(resPengaturan);
       }
       if (resHalaman) {
-        // 👇 Urutkan halaman statis secara kustom: Tentang Kami -> Cara Pemesanan -> Karir
         const customOrder = ["tentang kami", "cara pemesanan", "karir"];
-        
+
         const sortedHalaman = [...resHalaman].sort((a, b) => {
           const indexA = customOrder.indexOf(a.judul.toLowerCase());
           const indexB = customOrder.indexOf(b.judul.toLowerCase());
@@ -93,8 +92,8 @@ const Navbar = ({ items = [] }: NavbarProps) => {
   // Data Dinamis Identitas Web
   const fallbackLogo = "https://admin.bikincetak.co.id/storage/img_web/logobikincetak.png";
   const logoUtama = pengaturan?.logo_utama || fallbackLogo;
-  const namaWebsite = pengaturan?.nama_website 
-    ? pengaturan.nama_website.split('-')[0].trim().toUpperCase() 
+  const namaWebsite = pengaturan?.nama_website
+    ? pengaturan.nama_website.split('-')[0].trim().toUpperCase()
     : "BIKIN CETAK";
 
   // Logic Grouping Kategori (Di-memoize)
@@ -126,19 +125,59 @@ const Navbar = ({ items = [] }: NavbarProps) => {
 
   return (
     <>
+      {/* DIV INFO BERJALAN (MARQUEE) - BIRU + BORDER BOTTOM HITAM */}
+      <div className="relative z-50 w-full overflow-hidden bg-primary text-primary-content border-b-2 border-neutral select-none">
+        <div className="flex w-max animate-ticker hover:[animation-play-state:paused] py-1.5 text-xs md:text-[13px] font-medium whitespace-nowrap">
+          {[0, 1].map((loopIdx) => (
+            <div key={loopIdx} className="flex items-center shrink-0">
+              <span className="mx-8 inline-flex items-center gap-1.5">
+                <strong className="font-extrabold">Libur Tahun Baru</strong>
+                <span>— Libur pada :</span>
+                <span className="font-bold text-amber-200">31 Desember 2026 - 3 Januari 2027</span>
+                <span>| Aktif kembali :</span>
+                <span className="font-bold text-amber-200">4 Januari 2027</span>
+              </span>
+              <span className="mx-4 opacity-75">---&gt;</span>
+              <span className="mx-8 inline-flex items-center gap-1.5">
+                <strong className="font-extrabold">Libur Tahun Baru</strong>
+                <span>— Libur pada :</span>
+                <span className="font-bold text-amber-200">31 Desember 2026 - 3 Januari 2027</span>
+                <span>| Aktif kembali :</span>
+                <span className="font-bold text-amber-200">4 Januari 2027</span>
+              </span>
+              <span className="mx-4 opacity-75">---&gt;</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <style jsx>{`
+        @keyframes ticker {
+          0% {
+            transform: translateX(0%);
+          }
+          100% {
+            transform: translateX(-50%);
+          }
+        }
+        .animate-ticker {
+          animation: ticker 28s linear infinite;
+        }
+      `}</style>
+
       <div className="sticky top-0 z-50 gap-2 px-4 shadow-sm navbar bg-base-100 md:px-12 lg:px-20 md:gap-4">
 
         {/* KIRI: LOGO */}
         <div className={`w-auto navbar-start transition-opacity duration-300 ${isSearchOpen ? 'opacity-0 md:opacity-100 pointer-events-none md:pointer-events-auto' : 'opacity-150'}`}>
           <Link href="/" className="p-0 px-2 flex items-center gap-1.5 btn btn-ghost hover:bg-transparent">
             <div className="relative w-5 h-5 md:w-6 md:h-6">
-              <Image 
-                src={logoUtama} 
-                alt={`${namaWebsite} Logo`} 
-                fill 
-                unoptimized 
-                className="object-contain" 
-                priority 
+              <Image
+                src={logoUtama}
+                alt={`${namaWebsite} Logo`}
+                fill
+                unoptimized
+                className="object-contain"
+                priority
               />
             </div>
             <span className="text-xl font-black tracking-tighter text-primary block">
@@ -150,18 +189,18 @@ const Navbar = ({ items = [] }: NavbarProps) => {
         {/* TENGAH: HALAMAN STATIS & SEARCH BAR */}
         <div className="flex-1 px-1 md:px-8 flex items-center justify-end md:justify-center">
           <div className="flex items-center gap-2 md:gap-4 w-full justify-end md:justify-center">
-            
+
             {/* Halaman Statis di sebelah kiri Search Bar */}
             {halamanStatis && halamanStatis.length > 0 && (
-              <div 
+              <div
                 className={`hidden lg:flex items-center gap-1 transition-all duration-300 ease-in-out overflow-hidden whitespace-nowrap ${
                   isSearchOpen ? 'opacity-0 max-w-0 pointer-events-none' : 'opacity-100 max-w-md'
                 }`}
               >
                 {halamanStatis.map((halaman) => (
-                  <Link 
-                    key={halaman.id} 
-                    href={`/${halaman.slug}`} 
+                  <Link
+                    key={halaman.id}
+                    href={`/${halaman.slug}`}
                     className="text-[11px] font-semibold uppercase hover:text-primary transition-colors py-3 px-3 tracking-normal"
                   >
                     {halaman.judul}
@@ -171,12 +210,12 @@ const Navbar = ({ items = [] }: NavbarProps) => {
             )}
 
             {/* Search Bar */}
-            <form 
-              action="/katalog" 
-              method="GET" 
+            <form
+              action="/katalog"
+              method="GET"
               className={`flex items-center transition-all duration-300 ease-in-out ${
-                isSearchOpen 
-                  ? 'absolute left-4 right-4 md:relative md:left-auto md:right-auto md:w-95 lg:w-120 z-20 bg-base-100 md:bg-transparent px-2 md:px-0' 
+                isSearchOpen
+                  ? 'absolute left-4 right-4 md:relative md:left-auto md:right-auto md:w-95 lg:w-120 z-20 bg-base-100 md:bg-transparent px-2 md:px-0'
                   : 'relative w-10 md:w-12'
               }`}
             >
@@ -194,13 +233,13 @@ const Navbar = ({ items = [] }: NavbarProps) => {
                 placeholder="Cari produk..."
                 required
                 className={`w-full text-sm transition-all rounded-full input input-sm md:input-md input-bordered focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/50 bg-base-200/50 focus:bg-base-100 duration-300 ${
-                  isSearchOpen 
-                    ? 'opacity-100 pl-4 pr-10 md:pr-12 cursor-text' 
+                  isSearchOpen
+                    ? 'opacity-100 pl-4 pr-10 md:pr-12 cursor-text'
                     : 'opacity-0 cursor-pointer px-0 pointer-events-none'
                 }`}
               />
-              <button 
-                type="button" 
+              <button
+                type="button"
                 onClick={() => {
                   if (!isSearchOpen) {
                     setIsSearchOpen(true);
@@ -209,8 +248,8 @@ const Navbar = ({ items = [] }: NavbarProps) => {
                   }
                 }}
                 className={`absolute top-1/2 -translate-y-1/2 p-2 rounded-full transition-all duration-300 flex items-center justify-center ${
-                  isSearchOpen 
-                    ? 'right-4 md:right-3 text-base-content/40 hover:text-primary bg-transparent' 
+                  isSearchOpen
+                    ? 'right-4 md:right-3 text-base-content/40 hover:text-primary bg-transparent'
                     : 'right-0 w-10 h-10 md:w-12 md:h-12 bg-primary/10 text-primary hover:bg-primary/20'
                 }`}
               >
